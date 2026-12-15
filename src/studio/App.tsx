@@ -1,0 +1,156 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Engine } from './engine';
+import { DEFAULTS, exportSettings, loadSettings, sanitize, saveSettings, type Settings } from './settings';
+
+function Card({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-navy-700 bg-navy-900 p-4">
+      <h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-wide text-flare">{title}</h2>
+      {children}
+    </section>
+  );
+}
+function Slider({ label, value, min, max, step, onChange }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void }) {
+  return (
+    <label className="mb-2 block text-xs text-muted">
+      <span className="flex justify-between"><span>{label}</span><span className="text-ink">{value.toFixed(2)}</span></span>
+      <input type="range" className="w-full accent-magenta" min={min} max={max} step={step} value={value} onChange={e => onChange(parseFloat(e.target.value))} />
+    </label>
+  );
+}
+const btn = 'rounded-lg border border-navy-700 bg-navy-800 px-3 py-2 text-sm hover:border-violet disabled:opacity-40';
+const primary = 'rounded-lg bg-magenta px-3 py-2 text-sm font-semibold text-navy-950 hover:brightness-110';
+const field = 'w-full rounded-lg border border-navy-700 bg-navy-950 px-3 py-2 text-sm text-ink';
+
+export function App() {
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const engine = useMemo(() => new Engine(settings), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [, force] = useState(0);
+  const [cams, setCams] = useState<MediaDeviceInfo[]>([]);
+  const [caption, setCaption] = useState('');
+  const [copied, setCopied] = useState('');
+  const preview = useRef<HTMLCanvasElement>(null);
+  const camBox = useRef<HTMLDivElement>(null);
+
+  const update = (p: Partial<Settings>) => setSettings(s => sanitize({ ...s, ...p }));
+  useEffect(() => { engine.settings = settings; saveSettings(settings); }, [settings, engine]);
+  useEffect(() => {
+    engine.onChange = () => force(x => x + 1);
+    engine.onCalibrated = c => update({ calibration: c });
+    engine.connect();
+    if (preview.current) void engine.attachPreview(preview.current);
+    camBox.current?.appendChild(engine.videoEl);
+    engine.videoEl.className = 'w-full rounded-lg -scale-x-100';
+    const ro = new ResizeObserver(([e]) => engine.resizePreview(e.contentRect.width, e.contentRect.height));
+    if (preview.current) ro.observe(preview.current);
+    void navigator.mediaDevices?.enumerateDevices().then(d => setCams(d.filter(x => x.kind === 'videoinput'))).catch(() => {});
+    return () => { ro.disconnect(); engine.dispose(); };
+  }, [engine]);
+
+  const st = engine.status;
+  const linkParams = settings.transport === 'local' ? 'bridge=local'
+    : `obs=${encodeURIComponent(settings.obsUrl)}${settings.obsPassword ? `&pw=${encodeURIComponent(settings.obsPassword)}` : ''}`;
+  const base = location.origin + location.pathname.replace(/[^/]*$/, '');
+  const urls = { puppet: `${base}output.html?${linkParams}`, captions: `${base}captions.html?${linkParams}` };
+  const copy = async (k: string, v: string) => { try { await navigator.clipboard.writeText(v); setCopied(k); setTimeout(() => setCopied(''), 1500); } catch { /* clipboard blocked */ } };
+  const dot = st.link === 'connected' ? 'bg-emerald-400' : st.link === 'retrying' || st.link === 'connecting' ? 'bg-amber-400' : 'bg-rose-500';
+  const age = (at?: number) => (at ? Math.round((Date.now() - at) / 1000) : null);
+
+  const importFile = async (f?: File) => { if (!f) return; try { setSettings(sanitize(JSON.parse(await f.text()))); } catch { alert('That file is not a Jafar Live settings file.'); } };
+  const download = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([exportSettings(settings)], { type: 'application/json' })); a.download = 'jafar-live-settings.json'; a.click(); };
+
+  return (
+    <div className="mx-auto grid min-h-full max-w-6xl gap-4 p-4 lg:grid-cols-[360px_1fr]">
+      <div className="space-y-4">
+        <header>
+          <h1 className="font-display text-2xl font-bold">Jafar <span className="text-magenta">Live</span></h1>
+          <p className="text-xs text-muted">Studio · tracking runs here in Chrome; OBS only draws.</p>
+        </header>
+
+        <Card title="OBS link">
+          <div className="mb-2 flex gap-2 text-sm">
+            {(['obs', 'local'] as const).map(t => (
+              <button key={t} className={settings.transport === t ? primary : btn} onClick={() => update({ transport: t })}>{t === 'obs' ? 'OBS websocket' : 'Local test'}</button>
+            ))}
+          </div>
+          {settings.transport === 'obs' && (<>
+            <input className={field + ' mb-2'} value={settings.obsUrl} onChange={e => update({ obsUrl: e.target.value })} placeholder="ws://127.0.0.1:4455" aria-label="OBS websocket URL" />
+            <input className={field + ' mb-2'} type="password" value={settings.obsPassword} onChange={e => update({ obsPassword: e.target.value })} placeholder="websocket password" aria-label="OBS websocket password" />
+          </>)}
+          <button className={btn} onClick={() => engine.connect()}>Connect</button>
+          <p className="mt-2 flex items-center gap-2 text-xs text-muted"><span className={`inline-block h-2 w-2 rounded-full ${dot}`} />{st.link} {st.linkDetail && `· ${st.linkDetail}`}</p>
+        </Card>
+
+        <Card title="Camera">
+          <select className={field + ' mb-2'} value={settings.cameraId} onChange={e => update({ cameraId: e.target.value })} aria-label="Camera">
+            <option value="">Default camera</option>
+            {cams.map((c, i) => <option key={c.deviceId || i} value={c.deviceId}>{c.label || `Camera ${i + 1}`}</option>)}
+          </select>
+          <div className="flex gap-2">
+            <button className={primary} onClick={() => void engine.startCamera()}>Start camera</button>
+            <button className={btn} onClick={() => engine.calibrate()}>Calibrate</button>
+          </div>
+          <p className="mt-2 text-xs text-muted">{st.camera} · {st.trackFps} fps · face {st.face ? 'seen' : 'lost'}</p>
+          <div ref={camBox} className="mt-2 w-40" />
+        </Card>
+
+        <Card title="Tuning">
+          <Slider label="Head motion" value={settings.head} min={0} max={2} step={0.05} onChange={v => update({ head: v })} />
+          <Slider label="Mouth sensitivity" value={settings.mouth} min={0.5} max={3} step={0.05} onChange={v => update({ mouth: v })} />
+          <Slider label="Blink threshold" value={settings.blink} min={0.2} max={0.8} step={0.02} onChange={v => update({ blink: v })} />
+          <Slider label="Smoothing" value={settings.smoothing} min={0} max={1} step={0.05} onChange={v => update({ smoothing: v })} />
+          <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={settings.mirror} onChange={e => update({ mirror: e.target.checked })} /> Mirror</label>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button className={btn} onClick={download}>Export settings</button>
+            <label className={btn + ' cursor-pointer'}>Import<input type="file" accept="application/json" className="hidden" onChange={e => void importFile(e.target.files?.[0])} /></label>
+            <button className={btn} onClick={() => setSettings({ ...DEFAULTS, obsUrl: settings.obsUrl, obsPassword: settings.obsPassword })}>Reset</button>
+          </div>
+        </Card>
+      </div>
+
+      <div className="space-y-4">
+        <div className="relative h-[min(60vh,560px)] overflow-hidden rounded-2xl border border-navy-700 bg-[radial-gradient(circle_at_50%_30%,#1f2a5c,#070b1f)]">
+          <canvas ref={preview} className="h-full w-full" aria-label="Puppet preview" />
+          <span className="absolute left-3 top-3 rounded-full bg-navy-950/80 px-2 py-1 text-xs text-muted">Preview · sending {st.sendRate}/s</span>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <Card title="Bridge test (Sprint 0 gate)">
+            <p className="mb-2 text-xs text-muted">Turn on demo motion, open the puppet source in OBS, and check it holds about 30/s with no drops.</p>
+            <button className={st.demo ? primary : btn} onClick={() => engine.setDemo(!st.demo)}>{st.demo ? 'Stop demo motion' : 'Start demo motion'}</button>
+            <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+              {(['output', 'captions'] as const).map(k => {
+                const r = engine.remote[k]; const a = age(r?.at);
+                return [<dt key={k + 't'} className="text-muted">{k === 'output' ? 'Puppet' : 'Captions'}</dt>,
+                  <dd key={k + 'd'}>{r && a !== null && a < 6 ? `${r.rate}/s · ${r.dropped} dropped · p95 ${r.p95} ms` : 'no report yet'}</dd>];
+              })}
+            </dl>
+          </Card>
+
+          <Card title="Stream controls">
+            <div className="flex flex-wrap gap-2">
+              <button className={btn} onClick={() => engine.command('brb')}>BRB freeze</button>
+              <button className={btn} onClick={() => engine.command('live')}>Back live</button>
+              <button className={btn} onClick={() => engine.command('hideCaptions')}>Hide captions</button>
+              <button className={btn} onClick={() => engine.command('showCaptions')}>Show captions</button>
+            </div>
+            <form className="mt-3 flex gap-2" onSubmit={e => { e.preventDefault(); if (caption.trim()) { engine.sendCaption(caption, true); setCaption(''); } }}>
+              <input className={field} value={caption} onChange={e => { setCaption(e.target.value); engine.sendCaption(e.target.value, false); }} placeholder="Test caption, Enter sends final" aria-label="Test caption" />
+            </form>
+            <p className="mt-1 text-xs text-muted">Live speech captions arrive in Sprint 3.</p>
+          </Card>
+        </div>
+
+        <Card title="Add to OBS (Browser Sources, 1080×1080 and 1920×300)">
+          {(['puppet', 'captions'] as const).map(k => (
+            <div key={k} className="mb-2 flex items-center gap-2">
+              <code className="min-w-0 flex-1 truncate rounded bg-navy-950 px-2 py-1 text-xs text-muted">{urls[k]}</code>
+              <button className={btn} onClick={() => void copy(k, urls[k])}>{copied === k ? 'Copied' : `Copy ${k}`}</button>
+            </div>
+          ))}
+          <p className="text-xs text-muted">In OBS: Tools → WebSocket Server Settings → enable. The URLs include your password, so don't show them on stream.</p>
+        </Card>
+      </div>
+    </div>
+  );
+}

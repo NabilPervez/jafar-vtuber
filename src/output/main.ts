@@ -1,0 +1,58 @@
+import artUrl from '../../art/jafar.png';
+import { Puppet2D, loadImage } from '../render/puppet2d';
+import { Idle } from '../rig/idle';
+import { RIG_FIELDS, neutralRig, type RigState } from '../rig/state';
+import { LinkStats, statMsg } from '../bridge/protocol';
+import { transportFromParams } from '../bridge/transport';
+
+/** OBS Browser Source: draws only what the studio sends (PRD R6). No camera or mic access needed here.
+ *  URL params: ?obs=ws://127.0.0.1:4455&pw=… | ?bridge=local · &bg=green · &debug */
+const q = new URLSearchParams(location.search);
+if (q.get('bg') === 'green') document.body.classList.add('green');
+const debug = q.has('debug');
+const dbg = document.getElementById('debug')!;
+if (debug) dbg.style.display = 'block';
+
+const canvas = document.getElementById('stage') as HTMLCanvasElement;
+const puppet = new Puppet2D(canvas, await loadImage(artUrl));
+const fit = () => puppet.resize(innerWidth, innerHeight);
+addEventListener('resize', fit); fit();
+
+const link = transportFromParams(q);
+const stats = new LinkStats();
+let target: RigState = neutralRig(), shown: RigState = neutralRig();
+let lastRigAt = -1e9, frozen = false, linkStatus = 'idle', seq = 0;
+
+link.onStatus((s, d) => { linkStatus = `${s}${d ? ` (${d})` : ''}`; });
+link.onMessage(m => {
+  if (m.k === 'rig' && m.rig) {
+    stats.note(m.n, m.ts);
+    if (!frozen) { target = m.rig; lastRigAt = performance.now(); }
+  } else if (m.k === 'cmd') {
+    if (m.c === 'brb') frozen = true;
+    if (m.c === 'live') frozen = false;
+  }
+});
+setInterval(() => { if (stats.received) link.send(statMsg('output', stats, seq++)); }, 2000);
+
+const idle = new Idle();
+let prev = performance.now();
+function frame(now: number) {
+  const t = now / 1000, dt = Math.min(0.1, (now - prev) / 1000); prev = now;
+  const lost = frozen || now - lastRigAt > 500 || target.face === 0;
+  if (lost) {
+    shown = idle.step(shown, t, dt);
+  } else {
+    // studio sends ~30 Hz; ease toward the latest state so 60 fps output stays smooth (blinks stay snappy)
+    const a = 1 - Math.pow(1 - 0.55, dt * 60), ab = 1 - Math.pow(1 - 0.85, dt * 60);
+    const next = { ...shown };
+    for (const f of RIG_FIELDS) next[f] = shown[f] + (target[f] - shown[f]) * (f.startsWith('blink') ? ab : a);
+    next.vowel = target.vowel; next.handL = target.handL; next.handR = target.handR; next.expr = target.expr; next.face = target.face;
+    shown = next;
+  }
+  puppet.draw(shown, t);
+  if (debug) dbg.textContent = `link ${linkStatus}\nrig ${stats.rate}/s · dropped ${stats.dropped} · latency p50 ${stats.latencyP50} ms p95 ${stats.latencyP95} ms\n${lost ? (frozen ? 'BRB (frozen)' : 'idle') : 'live'}`;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+(window as unknown as { __shown: () => RigState }).__shown = () => shown; // test hook

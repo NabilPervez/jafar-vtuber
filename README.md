@@ -1,28 +1,51 @@
-# Jafar Puppet
+# Jafar VTuber Live
 
-Webcam face tracking that animates a chest-up Jafar puppet, for OBS.
+Stream as Jafar: webcam tracking in Chrome drives a 2D puppet of the character in OBS, with live captions on the way.
+PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw · Status: Sprint 0 built (see `SPRINT.md`).
 
-## Quick try (Chrome or Edge)
-1. Open `index.html`. If the camera won't start from a file, serve the folder instead: `python -m http.server 8000`, then open `http://localhost:8000`.
-2. Click **Start camera**, allow access, look straight ahead, then click **Calibrate**.
-3. Tune head motion, mouth, blink and smoothing. Settings are saved in the browser.
+## How it fits together
+```
+Webcam ─▶ Studio page in Chrome (tracking, mic, captions) ─▶ obs-websocket ─▶ OBS Browser Sources
+                                                                             ├─ output.html   (puppet, transparent)
+                                                                             └─ captions.html (captions, transparent)
+```
+Tracking runs in Chrome because OBS Browser Sources can't reliably use the camera or mic. OBS only draws.
 
-## OBS, option A: Browser Source (transparent, cleanest)
-1. Close OBS. Launch it with the flag `--enable-media-stream` (Windows: right-click the OBS shortcut → Properties → Target, add it after the closing quote).
-2. Add **Browser Source**. Use **Local file** pointing to `index.html`, or URL `http://localhost:8000/?output`. With a local file, add `?output` in the custom URL field if offered; otherwise use the localhost URL.
-3. Width 1080, height 1080. Done. The background is transparent.
+## Run it
+```bash
+npm install
+npm run dev        # studio at http://localhost:5173
+npm test           # unit tests
+npm run build      # production build to dist/
+```
+Run the studio from localhost, not a hosted URL: Chrome may block a public page from talking to OBS on your machine.
 
-Note: Windows often lets only one app use a webcam. If OBS also has your webcam as a source, the puppet may show "camera busy".
+## OBS setup (Sprint 0 test)
+1. OBS → **Tools → WebSocket Server Settings** → enable, note the port (4455) and password.
+2. In the studio: **OBS link → OBS websocket**, enter the password, **Connect** (dot turns green).
+3. Copy the **puppet** URL → OBS **Browser Source**, 1080×1080. Copy the **captions** URL → Browser Source, 1920×300.
+4. Click **Start demo motion**. Jafar should move in OBS; the Bridge test card should read about 30/s, 0 dropped.
+5. **Start camera** → look straight ahead → **Calibrate**.
 
-## OBS, option B: window capture + green
-1. Open `index.html?output&bg=green` in Chrome.
-2. In OBS, add **Window Capture** of that Chrome window, then add the **Chroma Key** filter.
+The URLs contain your websocket password, so keep them off stream. No OBS handy? Pick **Local test** and open the URLs in other tabs of the same browser.
 
-## Known limits (v1)
-- Head turns are a 2.5D warp, so large turns (over ~25°) will look stretched. Clamp with the Head motion slider.
-- Closed eyes and the open mouth are painted in code, not hand-drawn art.
-- First load needs internet (tracking library and model).
+## Budget bench
+Open `/bench.html` with SF6 and OBS running. It measures Face and Holistic Landmarker fps and per-frame cost over 20 s each.
 
-## Lore and splash page
-- `splash/index.html` — champion-style character page (Lore, Abilities, The City, D&D sheet) with generated sound. Open it directly or serve the folder; it needs `splash.jpg` and `full.png` beside it.
-- `lore/jafar-bible.md` — character profile, Neo-Baghdad world bible, D&D 5e sheet (Artificer 5), story hooks.
+## Art
+- `art/sheets/`: GPT turnaround, face sheet (neutral, blink, smile, angry, surprised, A I U E O) and hand sheet.
+- `python3 tools/slice_art.py` cuts them into transparent frames: `art/face/` (aligned to the neutral face) and `art/hands/` (4 poses × L/R; left hands mirrored because GPT drew right hands twice).
+- Known gap: each face frame is 292×485, which upscales soft at 1080 px. Generating a larger neutral chest-up base is an S2 task.
+- `art/jafar.png`: v1 puppet art, still used by the renderer until S2.
+
+## Layout
+| Path | What |
+|---|---|
+| `src/rig/` | Rig state contract, face mapping, one-euro smoothing, idle fallback |
+| `src/bridge/` | Message protocol + transports (obs-websocket, local BroadcastChannel) |
+| `src/render/puppet2d.ts` | WebGL mesh-warp puppet (from v1) |
+| `src/track/` | MediaPipe trackers and camera helpers |
+| `src/studio/` | Control page (React) |
+| `src/output/`, `src/captions/` | OBS pages |
+| `legacy/v1/` | Original single-file puppet (Oct 2026) |
+| `splash/`, `lore/` | Character splash page and Neo-Baghdad bible |
