@@ -1,7 +1,7 @@
 {
   "name": "jafar-vtuber",
   "private": true,
-  "version": "2.0.0-s2",
+  "version": "2.0.0-s3",
   "type": "module",
   "scripts": {
     "predev": "node tools/fetch-models.mjs",
@@ -15,7 +15,9 @@
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.4.0",
+    "llama-tokenizer-js": "^1.2.2",
     "obs-websocket-js": "^5.0.8",
+    "onnxruntime-web": "^1.22.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

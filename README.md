@@ -1,7 +1,7 @@
 # Jafar VTuber Live
 
 Stream as Jafar: webcam tracking in Chrome drives a 2D puppet of the character in OBS, with live captions on the way.
-PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw · Status: Sprint 2 built (see `SPRINT.md`).
+PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw · Status: Sprint 3 built (see `SPRINT.md`).
 
 ## How it fits together
 ```
@@ -41,6 +41,13 @@ The URLs contain your websocket password, so keep them off stream. No OBS handy?
 - **Mic** card: **Start mic**, then set the gate so the meter turns pink only while you talk. The mouth opens from the mic and takes A, I, U, E or O shapes; the camera's lip shape wins while your face is tracked.
 - Cover the camera or turn away: Jafar keeps breathing, blinking and talking from the mic. He only fully idles if the studio tab stops sending (or you press BRB).
 
+## Live captions (Sprint 3)
+- **Live captions → Start captions** (starts the mic if needed). Moonshine Tiny runs on this PC in a background worker: grey partial text while you talk, a final line about 1 s after you pause.
+- Captions use the Mic card's gate to tell talking from silence; set that first.
+- **Fix misheard words**: one rule per line, `heard => wanted` (whole words, any case). FGC defaults included; add your own after a stream. **Hide words** shows them as `d***`.
+- **Also send to Twitch CC** sends final lines through OBS as stream captions (Twitch's CC button). On-screen captions stay the main path; CC has ~2 s delay on Twitch's side.
+- Model files: `npm run models` pulls Moonshine Tiny from its official npm package (28 MB) into `public/models/moonshine-tiny/`.
+
 ## Test without OBS or a webcam
 ```bash
 node tools/fake-obs.mjs 4455 jafar-test        # stand-in OBS websocket (real v5 protocol), GET /state for counters
@@ -48,7 +55,7 @@ python3 e2e/make_actor.py /tmp/actor.y4m 18     # fake webcam: face-sheet frames
 npx vite --host 127.0.0.1                      # dev server (OBS pages load from 127.0.0.1 = separate process, like OBS)
 node e2e/record.mjs /tmp/actor.y4m /tmp/rec 24  # drives the studio, records e2e/harness.html with Chrome's screencast
 ```
-`node e2e/s1-smoke.mjs` (needs `npm run dev`) checks self-hosted assets, that demo motion's shoulders, lean and all four hand poses reach the OBS page, tracker settings persist, and that a model that can't load ends in a readable message. `node e2e/s2-smoke.mjs` checks mic-only lip-sync with no camera; `node e2e/s2-poses.mjs out.png` renders the 10 test moves. The E2E scripts need `playwright-core` (`npm i --no-save playwright-core`).
+`node e2e/s1-smoke.mjs` (needs `npm run dev`) checks self-hosted assets, that demo motion's shoulders, lean and all four hand poses reach the OBS page, tracker settings persist, and that a model that can't load ends in a readable message. `node e2e/s2-smoke.mjs` checks mic-only lip-sync with no camera; `node e2e/s2-poses.mjs out.png` renders the 10 test moves. `python3 e2e/make_speech.py /tmp/speech.wav` (needs `pip install espeakng-loader`) makes a test voice; `node e2e/s3-captions.mjs /tmp/speech.wav` plays it as the mic and prints the captions. The E2E scripts need `playwright-core` (`npm i --no-save playwright-core`).
 
 If Google's model host is unreachable, set `MP_FACE_MODEL=/path/face_landmarker.task`; `e2e/routes.mjs` also serves the MediaPipe wasm from `node_modules`.
 

@@ -1,9 +1,19 @@
 import { BAND_EDGES, type Bands } from '../rig/mouth';
 
+/** 100 ms chunks of 16 kHz audio for captions. Runs on the audio thread; inlined so there's no extra file to serve. */
+const TAP = `class Tap extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(1600); this.n = 0; }
+  process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) for (let i = 0; i < ch.length; i++) {
+    this.buf[this.n++] = ch[i]; if (this.n === 1600) { this.port.postMessage(this.buf, [this.buf.buffer]); this.buf = new Float32Array(1600); this.n = 0; } }
+    return true; } }
+registerProcessor('jafar-tap', Tap);`;
+
 /** Microphone in the studio tab: loudness and voice bands for lip-sync (R4), and the stream captions read (R5).
  *  One getUserMedia call, shared, so Chrome only asks once and both features hear the same mic. */
 export class Mic {
   stream?: MediaStream; ctx?: AudioContext;
+  /** Receives 100 ms chunks of 16 kHz mono audio (captions). */
+  onChunk?: (chunk: Float32Array) => void;
   private analyser?: AnalyserNode; private time?: Float32Array<ArrayBuffer>; private freq?: Float32Array<ArrayBuffer>;
   get running() { return !!this.stream && this.stream.getAudioTracks().some(t => t.readyState === 'live'); }
 
@@ -13,8 +23,15 @@ export class Mic {
       audio: { deviceId: deviceId ? { exact: deviceId } : undefined, echoCancellation: false, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
       video: false,
     });
-    this.ctx = new AudioContext();
+    // 16 kHz is what Moonshine wants; Chrome resamples the mic for us. The analyser's bands stop at 4 kHz, under its 8 kHz limit.
+    this.ctx = new AudioContext({ sampleRate: 16000 });
     const src = this.ctx.createMediaStreamSource(this.stream);
+    try {
+      await this.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], { type: 'text/javascript' })));
+      const tap = new AudioWorkletNode(this.ctx, 'jafar-tap'), mute = this.ctx.createGain(); mute.gain.value = 0;
+      tap.port.onmessage = e => this.onChunk?.(e.data as Float32Array);
+      src.connect(tap).connect(mute).connect(this.ctx.destination); // pulled by the graph, but silent
+    } catch { /* no AudioWorklet: lip-sync still works, captions can't */ }
     this.analyser = this.ctx.createAnalyser(); this.analyser.fftSize = 2048; this.analyser.smoothingTimeConstant = 0.3;
     src.connect(this.analyser);
     this.time = new Float32Array(this.analyser.fftSize); this.freq = new Float32Array(this.analyser.frequencyBinCount);

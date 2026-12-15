@@ -188,7 +188,27 @@ export function App() {
             <form className="mt-3 flex gap-2" onSubmit={e => { e.preventDefault(); if (caption.trim()) { engine.sendCaption(caption, true); setCaption(''); } }}>
               <input className={field} value={caption} onChange={e => { setCaption(e.target.value); engine.sendCaption(e.target.value, false); }} placeholder="Test caption, Enter sends final" aria-label="Test caption" />
             </form>
-            <p className="mt-1 text-xs text-muted">Live speech captions arrive in Sprint 3.</p>
+          </Card>
+
+          <Card title="Live captions">
+            <div className="flex flex-wrap items-center gap-2">
+              {engine.captions.on
+                ? <button className={btn} onClick={() => { engine.stopCaptions(); force(x => x + 1); }}>Stop captions</button>
+                : <button className={primary} onClick={() => void engine.startCaptions()}>Start captions</button>}
+              <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={settings.twitchCC} onChange={e => update({ twitchCC: e.target.checked })} /> Also send to Twitch CC</label>
+            </div>
+            <p className="mt-2 text-xs text-muted" data-testid="cap-status">
+              {engine.captions.stats.state}{engine.captions.stats.lines > 0 && <> · {engine.captions.stats.lines} lines · last line {engine.captions.stats.lagMs} ms after you stopped talking</>}
+            </p>
+            <p className="text-xs text-muted">Runs Moonshine Tiny on this PC. Uses the Mic card's gate to tell talking from silence.</p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="text-xs text-muted">Fix misheard words (one per line: <code>heard =&gt; wanted</code>)
+                <textarea className={field + ' mt-1 h-28 font-mono text-xs'} value={settings.capReplace} onChange={e => update({ capReplace: e.target.value })} spellCheck={false} />
+              </label>
+              <label className="text-xs text-muted">Hide words (comma or one per line; shown as d***)
+                <textarea className={field + ' mt-1 h-28 font-mono text-xs'} value={settings.capBlocked} onChange={e => update({ capBlocked: e.target.value })} spellCheck={false} />
+              </label>
+            </div>
           </Card>
         </div>
 

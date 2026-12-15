@@ -9,6 +9,7 @@ import { LocalTransport, ObsTransport, type LinkStatus, type Transport } from '.
 import { Puppet2D, loadImage } from '../render/puppet2d';
 import { loadHands, pickArt } from '../render/art';
 import { Mic, micError } from '../audio/mic';
+import { Captioner } from '../captions/stt';
 import { Envelope, Stable, micOpen, mixMouth, vowelFromBands, vowelFromBlendshapes, type MouthRead } from '../rig/mouth';
 import type { Settings } from './settings';
 
@@ -23,6 +24,7 @@ export interface EngineStatus {
   link: LinkStatus; linkDetail: string; camera: string; trackFps: number; sendRate: number; face: boolean; demo: boolean;
   tracker: string; body: boolean; hands: [string, string]; mic: string;
 }
+export type { CaptionStats } from '../captions/stt';
 export interface RemoteStat { rate: number; dropped: number; p50: number; p95: number; fps?: number; at: number }
 type CalSample = { yaw: number; pitch: number; roll: number; jaw: number };
 type BodySample = { tilt: number; cx: number; width: number };
@@ -46,6 +48,8 @@ export class Engine {
   private lastFrame: TrackFrame | null = null;
   /** Mic for lip-sync now and captions in S3. `micDb` is the live level for the studio meter. */
   readonly mic = new Mic(); micDb = -100;
+  /** Live captions (S3): fed from the mic's 16 kHz tap, lines go to the captions page and Twitch CC. */
+  readonly captions = new Captioner(); private capConfigured?: Settings;
   private micEnv = new Envelope(); private micVowel = new Stable<Vowel>(Vowel.None, 3); private camVowel = new Stable<Vowel>(Vowel.None, 2);
   private camMouth: MouthRead = { jaw: 0, vowel: Vowel.None };
   private puppet?: Puppet2D; private overlay?: HTMLCanvasElement; private raf = 0; private prev = performance.now();
@@ -55,6 +59,9 @@ export class Engine {
     this.settings = settings;
     this.tracker = createTracker(settings.tracker);
     this.video.muted = true; this.video.playsInline = true;
+    this.mic.onChunk = c => this.captions.push(c);
+    this.captions.onLine = (text, final) => this.sendCaption(text, final);
+    this.captions.onStats = () => this.onChange?.();
     this.raf = requestAnimationFrame(this.frame);
     (window as unknown as { __engine: Engine }).__engine = this; // test hook (e2e)
   }
@@ -112,13 +119,25 @@ export class Engine {
     try { this.setMic('starting…'); await this.mic.start(this.settings.micId || undefined); this.setMic('on'); }
     catch (e) { this.setMic(micError(e)); }
   }
-  stopMic() { this.mic.stop(); this.micDb = -100; this.setMic('off'); }
+  stopMic() { this.stopCaptions(); this.mic.stop(); this.micDb = -100; this.setMic('off'); }
+  /** Captions need the mic; starting them starts it too. */
+  async startCaptions() {
+    if (!this.mic.running) await this.startMic();
+    if (!this.mic.running) return;
+    this.configureCaptions();
+    await this.captions.start(location.origin + location.pathname.replace(/[^/]*$/, ''));
+  }
+  stopCaptions() { this.captions.stop(); }
+  private configureCaptions() {
+    const s = this.settings; this.capConfigured = s;
+    this.captions.configure({ gateDb: s.micGate, replace: s.capReplace, blocked: s.capBlocked });
+  }
   private setMic(m: string) { this.status = { ...this.status, mic: m }; this.onChange?.(); }
   setDemo(on: boolean) { this.status = { ...this.status, demo: on }; this.onChange?.(); }
 
   sendCaption(text: string, final: boolean) {
     this.link?.send(capMsg(text, final, this.seq.cap++));
-    if (final) void this.link?.streamCaption?.(text);
+    if (final && this.settings.twitchCC) void this.link?.streamCaption?.(text);
   }
   command(c: Command) { this.link?.send(cmdMsg(c, this.seq.cmd++)); }
 
@@ -190,6 +209,7 @@ export class Engine {
 
   private frame = (now: number) => {
     const t = now / 1000, dt = Math.min(0.1, (now - this.prev) / 1000); this.prev = now;
+    if (this.capConfigured !== this.settings && this.captions.on) this.configureCaptions(); // settings are replaced, never mutated
     let r: TrackFrame | null | undefined;
     try { r = this.tracker.detect(this.video, now); } catch { r = undefined; }
     if (r !== undefined) { this.tracks.push(now); this.lastFrame = r; this.drawOverlay(); }
@@ -251,7 +271,7 @@ export class Engine {
   }
 
   dispose() {
-    cancelAnimationFrame(this.raf); this.mic.stop(); this.link?.close(); this.unsub.forEach(f => f()); this.tracker.close();
+    cancelAnimationFrame(this.raf); this.captions.stop(); this.mic.stop(); this.link?.close(); this.unsub.forEach(f => f()); this.tracker.close();
     (this.video.srcObject as MediaStream | null)?.getTracks().forEach(x => x.stop());
   }
 }
