@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { keyTrigger } from '../bridge/triggers';
 import { Engine } from './engine';
 import { DEFAULTS, exportSettings, loadSettings, sanitize, saveSettings, type Settings } from './settings';
 
@@ -65,7 +66,9 @@ export function App() {
     if (preview.current) ro.observe(preview.current);
     const devices = () => void navigator.mediaDevices?.enumerateDevices().then(d => { setCams(d.filter(x => x.kind === 'videoinput')); setMics(d.filter(x => x.kind === 'audioinput')); }).catch(() => {});
     devices(); navigator.mediaDevices?.addEventListener('devicechange', devices);
-    return () => { ro.disconnect(); navigator.mediaDevices?.removeEventListener('devicechange', devices); engine.dispose(); };
+    const onKey = (e: KeyboardEvent) => { const t = keyTrigger(e, engine.captionsHidden); if (t) { e.preventDefault(); engine.trigger(t); } };
+    addEventListener('keydown', onKey);
+    return () => { ro.disconnect(); removeEventListener('keydown', onKey); navigator.mediaDevices?.removeEventListener('devicechange', devices); engine.dispose(); };
   }, [engine]);
 
   const st = engine.status;
@@ -87,6 +90,7 @@ export function App() {
           <h1 className="font-display text-2xl font-bold">Jafar <span className="text-magenta">Live</span></h1>
           <p className="text-xs text-muted">Studio · tracking runs here in Chrome; OBS only draws.</p>
         </header>
+        {st.warn && <p role="alert" className="rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-xs text-amber-200">{st.warn}</p>}
 
         <Card title="OBS link">
           <div className="mb-2 flex gap-2 text-sm">
@@ -180,11 +184,13 @@ export function App() {
 
           <Card title="Stream controls">
             <div className="flex flex-wrap gap-2">
-              <button className={btn} onClick={() => engine.command('brb')}>BRB freeze</button>
-              <button className={btn} onClick={() => engine.command('live')}>Back live</button>
-              <button className={btn} onClick={() => engine.command('hideCaptions')}>Hide captions</button>
-              <button className={btn} onClick={() => engine.command('showCaptions')}>Show captions</button>
+              <button className={btn} onClick={() => engine.trigger('brb', 'button')}>BRB freeze</button>
+              <button className={btn} onClick={() => engine.trigger('live', 'button')}>Back live</button>
+              <button className={btn} onClick={() => engine.trigger('hideCaptions', 'button')}>Hide captions</button>
+              <button className={btn} onClick={() => engine.trigger('showCaptions', 'button')}>Show captions</button>
             </div>
+            <p className="mt-2 text-xs text-muted">Hotkeys while SF6 has focus: an OBS scene with "BRB" in its name freezes Jafar; hiding a source with "caption" in its name hides captions; toggling a source named "Jafar Recalibrate" recalibrates. In this tab: Alt+B, Alt+L, Alt+C, Alt+K.</p>
+            {st.lastTrigger && <p className="mt-1 text-xs text-flare" data-testid="last-trigger">last: {st.lastTrigger}</p>}
             <form className="mt-3 flex gap-2" onSubmit={e => { e.preventDefault(); if (caption.trim()) { engine.sendCaption(caption, true); setCaption(''); } }}>
               <input className={field} value={caption} onChange={e => { setCaption(e.target.value); engine.sendCaption(e.target.value, false); }} placeholder="Test caption, Enter sends final" aria-label="Test caption" />
             </form>

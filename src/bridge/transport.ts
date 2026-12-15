@@ -4,6 +4,9 @@ import { parseEnvelope, type Envelope } from './protocol';
 export type LinkStatus = 'idle' | 'connecting' | 'connected' | 'retrying' | 'error';
 export type Received = NonNullable<ReturnType<typeof parseEnvelope>>;
 
+/** OBS-side happenings the studio reacts to (R10 hotkeys). */
+export type ObsEvent = { type: 'scene'; name: string } | { type: 'item'; source: string; enabled: boolean };
+
 export interface Transport {
   readonly kind: 'obs' | 'local';
   send(m: Envelope): void;
@@ -11,6 +14,8 @@ export interface Transport {
   streamCaption?(text: string): Promise<void>;
   onMessage(fn: (m: Received) => void): () => void;
   onStatus(fn: (s: LinkStatus, detail?: string) => void): () => void;
+  /** Scene switches and source show/hide in OBS (studio only; needs `watch`). */
+  onObs?(fn: (e: ObsEvent) => void): () => void;
   close(): void;
 }
 
@@ -38,9 +43,17 @@ export class ObsTransport implements Transport {
   private status: LinkStatus = 'idle';
   private closed = false; private retry = 0; private lastWhy = ''; private timer?: ReturnType<typeof setTimeout>;
   private inFlight = 0;
+  private obsSubs = new Set<(e: ObsEvent) => void>();
 
-  constructor(private url: string, private password?: string) {
+  /** `watch`: also follow scene switches and source visibility (the studio, for hotkeys). OBS pages don't need it. */
+  constructor(private url: string, private password?: string, private watch = false) {
     this.obs.on('CustomEvent', d => { const m = parseEnvelope(d); if (m) this.subs.forEach(f => f(m)); });
+    if (watch) {
+      this.obs.on('CurrentProgramSceneChanged', d => this.emitObs({ type: 'scene', name: d.sceneName }));
+      this.obs.on('SceneItemEnableStateChanged', d => void this.itemName(d.sceneName, d.sceneItemId).then(source => {
+        if (source) this.emitObs({ type: 'item', source, enabled: d.sceneItemEnabled });
+      }));
+    }
     this.obs.on('ConnectionClosed', e => { if (!this.closed) this.scheduleRetry(e.message || 'closed'); });
     void this.connect();
   }
@@ -49,8 +62,12 @@ export class ObsTransport implements Transport {
     clearTimeout(this.timer);
     this.set(this.retry ? 'retrying' : 'connecting', this.retry ? this.lastWhy : this.url);
     try {
-      await this.obs.connect(this.url, this.password || undefined, { eventSubscriptions: EventSubscription.General });
+      const subs = this.watch ? EventSubscription.General | EventSubscription.Scenes | EventSubscription.SceneItems : EventSubscription.General;
+      await this.obs.connect(this.url, this.password || undefined, { eventSubscriptions: subs });
       this.retry = 0; this.set('connected', this.url);
+      if (this.watch) { // start in the right BRB state if OBS is already on a BRB scene
+        try { const r = await this.obs.call('GetCurrentProgramScene'); this.emitObs({ type: 'scene', name: r.sceneName ?? (r as { currentProgramSceneName?: string }).currentProgramSceneName ?? '' }); } catch { /* older OBS */ }
+      }
     } catch (e) {
       this.scheduleRetry((e as Error).message);
     }
@@ -76,6 +93,19 @@ export class ObsTransport implements Transport {
   }
   onMessage(fn: (m: Received) => void) { this.subs.add(fn); return () => this.subs.delete(fn); }
   onStatus(fn: (s: LinkStatus, d?: string) => void) { this.statusSubs.add(fn); fn(this.status, this.url); return () => this.statusSubs.delete(fn); }
+  onObs(fn: (e: ObsEvent) => void) { this.obsSubs.add(fn); return () => this.obsSubs.delete(fn); }
+  private emitObs(e: ObsEvent) { this.obsSubs.forEach(f => f(e)); }
+  /** Scene item id → source name. Items inside a group report the group as their scene. */
+  private async itemName(scene: string, id: number): Promise<string | null> {
+    for (const req of ['GetSceneItemList', 'GetGroupSceneItemList'] as const) {
+      try {
+        const r = await this.obs.call(req, { sceneName: scene });
+        const it = (r.sceneItems as { sceneItemId?: number; sourceName?: string }[]).find(i => i.sceneItemId === id);
+        if (it?.sourceName) return it.sourceName;
+      } catch { /* try the group form */ }
+    }
+    return null;
+  }
   close() { this.closed = true; clearTimeout(this.timer); void this.obs.disconnect(); }
 }
 

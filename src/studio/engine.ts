@@ -10,6 +10,7 @@ import { Puppet2D, loadImage } from '../render/puppet2d';
 import { loadHands, pickArt } from '../render/art';
 import { Mic, micError } from '../audio/mic';
 import { Captioner } from '../captions/stt';
+import { itemTrigger, sceneTrigger, type Trigger } from '../bridge/triggers';
 import { Envelope, Stable, micOpen, mixMouth, vowelFromBands, vowelFromBlendshapes, type MouthRead } from '../rig/mouth';
 import type { Settings } from './settings';
 
@@ -22,7 +23,7 @@ const LOST_MS = 500;
 
 export interface EngineStatus {
   link: LinkStatus; linkDetail: string; camera: string; trackFps: number; sendRate: number; face: boolean; demo: boolean;
-  tracker: string; body: boolean; hands: [string, string]; mic: string;
+  tracker: string; body: boolean; hands: [string, string]; mic: string; lastTrigger: string; warn: string;
 }
 export type { CaptionStats } from '../captions/stt';
 export interface RemoteStat { rate: number; dropped: number; p50: number; p95: number; fps?: number; at: number }
@@ -32,7 +33,7 @@ type BodySample = { tilt: number; cx: number; width: number };
 /** Everything that runs per frame in the studio, outside React: camera → tracker → rig state → bridge + local preview. */
 export class Engine {
   settings: Settings;
-  status: EngineStatus = { link: 'idle', linkDetail: '', camera: 'off', trackFps: 0, sendRate: 0, face: false, demo: false, tracker: '', body: false, hands: ['hidden', 'hidden'], mic: 'off' };
+  status: EngineStatus = { link: 'idle', linkDetail: '', camera: 'off', trackFps: 0, sendRate: 0, face: false, demo: false, tracker: '', body: false, hands: ['hidden', 'hidden'], mic: 'off', lastTrigger: '', warn: '' };
   remote: { output?: RemoteStat; captions?: RemoteStat } = {};
   onChange?: () => void;
   private link?: Transport; private unsub: (() => void)[] = [];
@@ -52,7 +53,10 @@ export class Engine {
   readonly captions = new Captioner(); private capConfigured?: Settings;
   private micEnv = new Envelope(); private micVowel = new Stable<Vowel>(Vowel.None, 3); private camVowel = new Stable<Vowel>(Vowel.None, 2);
   private camMouth: MouthRead = { jaw: 0, vowel: Vowel.None };
-  private puppet?: Puppet2D; private overlay?: HTMLCanvasElement; private raf = 0; private prev = performance.now();
+  private puppet?: Puppet2D; private overlay?: HTMLCanvasElement; private raf = 0; private timer?: ReturnType<typeof setTimeout>; private prev = performance.now();
+  /** R6 hardening: what the user turned on, so it comes back by itself after a device drops or a worker dies. */
+  private wantCamera = false; private wantMic = false; private wantCaptions = false;
+  private trackErrors = 0; private gaps: number[] = []; private recovering = false;
   onCalibrated?: (c: Partial<Settings['calibration']>) => void;
 
   constructor(settings: Settings) {
@@ -62,7 +66,8 @@ export class Engine {
     this.mic.onChunk = c => this.captions.push(c);
     this.captions.onLine = (text, final) => this.sendCaption(text, final);
     this.captions.onStats = () => this.onChange?.();
-    this.raf = requestAnimationFrame(this.frame);
+    this.captions.onCrash = () => { if (this.wantCaptions) setTimeout(() => { if (this.wantCaptions) void this.startCaptions(); }, 2000); };
+    this.schedule();
     (window as unknown as { __engine: Engine }).__engine = this; // test hook (e2e)
   }
   /** Test hook: latest raw tracker values and the rig state being sent. */
@@ -72,8 +77,12 @@ export class Engine {
   connect() {
     this.unsub.forEach(f => f()); this.unsub = []; this.link?.close();
     const s = this.settings;
-    this.link = s.transport === 'local' ? new LocalTransport() : new ObsTransport(s.obsUrl, s.obsPassword);
+    this.link = s.transport === 'local' ? new LocalTransport() : new ObsTransport(s.obsUrl, s.obsPassword, true);
     this.unsub.push(this.link.onStatus((st, d) => { this.status = { ...this.status, link: st, linkDetail: d ?? '' }; this.onChange?.(); }));
+    if (this.link.onObs) this.unsub.push(this.link.onObs(e => {
+      if (e.type === 'scene') { const r = sceneTrigger(e.name, this.brb); this.brb = r.brb; if (r.trigger) this.trigger(r.trigger, `OBS scene "${e.name}"`); }
+      else { const t = itemTrigger(e.source, e.enabled); if (t) this.trigger(t, `OBS source "${e.source}"`); }
+    }));
     this.unsub.push(this.link.onMessage(m => {
       if (m.k === 'stat') { this.remote = { ...this.remote, [m.from]: { rate: m.rate, dropped: m.dropped, p50: m.p50, p95: m.p95, fps: m.fps, at: Date.now() } }; this.onChange?.(); }
     }));
@@ -105,29 +114,53 @@ export class Engine {
       }
       this.setCam('starting camera…');
       const old = this.video.srcObject as MediaStream | null; old?.getTracks().forEach(t => t.stop());
-      this.video.srcObject = await openCamera(this.settings.cameraId || undefined);
+      const stream = await openCamera(this.settings.cameraId || undefined);
+      this.video.srcObject = stream; this.wantCamera = true;
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => this.recoverCamera());
       await this.video.play();
       this.status = { ...this.status, tracker: `${this.tracker.kind} · ${this.tracker.delegate} · models ${this.tracker.source}` };
       this.setCam('tracking');
     } catch (e) { this.setCam(cameraError(e)); }
+  }
+  /** Camera unplugged or grabbed by another app: keep retrying every 3 s until it's back. */
+  private recoverCamera() {
+    if (!this.wantCamera || this.recovering) return;
+    this.recovering = true; this.setCam('camera lost, retrying…');
+    const again = async () => {
+      if (!this.wantCamera) { this.recovering = false; return; }
+      await this.startCamera();
+      const live = (this.video.srcObject as MediaStream | null)?.getVideoTracks().some(t => t.readyState === 'live');
+      if (live) this.recovering = false; else setTimeout(() => void again(), 3000);
+    };
+    setTimeout(() => void again(), 1000);
   }
   calibrate() {
     this.calSamples = []; this.bodySamples = []; this.calibrateUntil = performance.now() + 1200;
     this.setCam(this.tracker.kind === 'holistic' ? 'calibrating… neutral face, sit straight, shoulders level' : 'calibrating… hold a neutral face');
   }
   async startMic() {
-    try { this.setMic('starting…'); await this.mic.start(this.settings.micId || undefined); this.setMic('on'); }
+    try {
+      this.setMic('starting…'); await this.mic.start(this.settings.micId || undefined); this.wantMic = true; this.setMic('on');
+      this.mic.stream?.getAudioTracks()[0]?.addEventListener('ended', () => {
+        if (!this.wantMic) return;
+        this.setMic('mic lost, retrying…');
+        const again = async () => { if (!this.wantMic) return; await this.startMic(); if (!this.mic.running) setTimeout(() => void again(), 3000); else if (this.wantCaptions) void this.startCaptions(); };
+        setTimeout(() => void again(), 1000);
+      });
+    }
     catch (e) { this.setMic(micError(e)); }
   }
-  stopMic() { this.stopCaptions(); this.mic.stop(); this.micDb = -100; this.setMic('off'); }
+  stopMic() { this.wantMic = false; this.stopCaptions(); this.mic.stop(); this.micDb = -100; this.setMic('off'); }
   /** Captions need the mic; starting them starts it too. */
   async startCaptions() {
     if (!this.mic.running) await this.startMic();
     if (!this.mic.running) return;
     this.configureCaptions();
+    this.wantCaptions = true;
+    this.captions.stop(); // a fresh worker each start (also how a crashed one is replaced)
     await this.captions.start(location.origin + location.pathname.replace(/[^/]*$/, ''));
   }
-  stopCaptions() { this.captions.stop(); }
+  stopCaptions() { this.wantCaptions = false; this.captions.stop(); }
   private configureCaptions() {
     const s = this.settings; this.capConfigured = s;
     this.captions.configure({ gateDb: s.micGate, replace: s.capReplace, blocked: s.capBlocked });
@@ -137,9 +170,19 @@ export class Engine {
 
   sendCaption(text: string, final: boolean) {
     this.link?.send(capMsg(text, final, this.seq.cap++));
-    if (final && this.settings.twitchCC) void this.link?.streamCaption?.(text);
+    if (final && this.settings.twitchCC && !this.captionsHidden) void this.link?.streamCaption?.(text); // hidden captions pause CC too
   }
-  command(c: Command) { this.link?.send(cmdMsg(c, this.seq.cmd++)); }
+  command(c: Command) {
+    if (c === 'hideCaptions') this.captionsHidden = true;
+    if (c === 'showCaptions') this.captionsHidden = false;
+    this.link?.send(cmdMsg(c, this.seq.cmd++));
+  }
+  /** R10: one entry point for OBS scene/source hotkeys and studio keys. */
+  trigger(t: Trigger, from = 'studio key') {
+    if (t === 'calibrate') this.calibrate(); else this.command(t);
+    this.status = { ...this.status, lastTrigger: `${t} · ${from} · ${new Date().toLocaleTimeString()}` }; this.onChange?.();
+  }
+  captionsHidden = false; private brb = false;
 
   private setCam(c: string) { this.status = { ...this.status, camera: c }; this.onChange?.(); }
 
@@ -211,7 +254,12 @@ export class Engine {
     const t = now / 1000, dt = Math.min(0.1, (now - this.prev) / 1000); this.prev = now;
     if (this.capConfigured !== this.settings && this.captions.on) this.configureCaptions(); // settings are replaced, never mutated
     let r: TrackFrame | null | undefined;
-    try { r = this.tracker.detect(this.video, now); } catch { r = undefined; }
+    try { r = this.tracker.detect(this.video, now); this.trackErrors = 0; }
+    catch {
+      r = undefined;
+      // a GPU context loss or wasm fault makes every call throw: rebuild the tracker after ~1 s of failures
+      if (++this.trackErrors === 30 && this.wantCamera) { this.tracker.close(); this.trackErrors = 0; void this.startCamera(); }
+    }
     if (r !== undefined) { this.tracks.push(now); this.lastFrame = r; this.drawOverlay(); }
     if (r) this.applyFrame(r, now, t);
     else { this.handFilter.L.tick(now); this.handFilter.R.tick(now); }
@@ -247,9 +295,25 @@ export class Engine {
       || Math.abs(st.sendRate - this.sends.length) > 2 || Math.abs(st.trackFps - this.tracks.length) > 2) {
       this.status = { ...st, face: faceNow, body: bodyNow, hands, sendRate: this.sends.length, trackFps: this.tracks.length }; this.onChange?.();
     }
-    if (this.settings.preview) this.puppet?.draw(this.rig, t); // OBS draws Jafar anyway; preview off frees CPU/GPU while streaming
-    this.raf = requestAnimationFrame(this.frame);
+    if (this.settings.preview && !document.hidden) this.puppet?.draw(this.rig, t); // OBS draws Jafar anyway; preview off frees CPU/GPU while streaming
+    this.watchThrottle(dt);
+    this.schedule();
   };
+
+  /** rAF stops in a hidden tab, so fall back to a timer there. Chrome can still slow timers in a hidden or covered window;
+   *  tools/jafar-studio.cmd opens the studio with those slowdowns turned off. */
+  private schedule() {
+    if (document.hidden) this.timer = setTimeout(() => this.frame(performance.now()), 33);
+    else this.raf = requestAnimationFrame(this.frame);
+  }
+  /** Warn when frames come late for 3 s running (Chrome throttling the tab, or the PC is overloaded). */
+  private watchThrottle(dt: number) {
+    this.gaps.push(dt); if (this.gaps.length > 90) this.gaps.shift();
+    const slow = this.gaps.length >= 30 && [...this.gaps].sort((a, b) => a - b)[Math.floor(this.gaps.length / 2)] > 0.08;
+    const warn = slow ? (document.hidden ? 'Studio tab is hidden and Chrome is slowing it. Use tools/jafar-studio.cmd or keep the window visible.'
+      : 'Studio is running slowly (under 12 fps). Close other tabs, or turn Preview off.') : '';
+    if (warn !== this.status.warn) { this.status = { ...this.status, warn }; this.onChange?.(); }
+  }
 
   private drawOverlay() {
     const c = this.overlay; if (!c || !this.settings.preview) return;
@@ -271,7 +335,7 @@ export class Engine {
   }
 
   dispose() {
-    cancelAnimationFrame(this.raf); this.captions.stop(); this.mic.stop(); this.link?.close(); this.unsub.forEach(f => f()); this.tracker.close();
+    cancelAnimationFrame(this.raf); clearTimeout(this.timer); this.wantCamera = this.wantMic = this.wantCaptions = false; this.captions.stop(); this.mic.stop(); this.link?.close(); this.unsub.forEach(f => f()); this.tracker.close();
     (this.video.srcObject as MediaStream | null)?.getTracks().forEach(x => x.stop());
   }
 }

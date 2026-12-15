@@ -60,4 +60,5 @@ function frame(now: number) {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-(window as unknown as { __shown: () => RigState }).__shown = () => shown; // test hook
+(window as unknown as { __shown: () => RigState; __frozen: () => boolean }).__shown = () => shown; // test hooks
+(window as unknown as { __frozen: () => boolean }).__frozen = () => frozen;

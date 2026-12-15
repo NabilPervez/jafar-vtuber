@@ -8,7 +8,7 @@ PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw (Dec 15, 2026). Estimates
 | S1 Tracking | R1 Holistic Landmarker, R2 rig state, R9 calibration/settings, self-hosted models | 2 | Mapping tests pass | **Built** — gate passed (56 tests); PC checks open |
 | S2 Puppet | R3 face-sheet base + drawn frames, shoulders/lean, hand poses · R4 drawn-mouth lip-sync · R8 fallbacks | 2 | Side-by-side check on 10 moves | **Built** — 10-move sheet in `docs/`; side-by-side with you open |
 | S3 Captions | R5 Moonshine v2 in a worker (starts with its budget test) · R7 Twitch CC · replace list | 1.5 | Caption lag about 1 s or less | **Built** — ~0.9 s in the sandbox; test stream open |
-| S4 Stream-ready | R6 hardening, R10 hotkeys, OBS guide, README, Netlify, first real stream | 1.5 | Every DoD item checked | |
+| S4 Stream-ready | R6 hardening, R10 hotkeys, OBS guide, README, Netlify, first real stream | 1.5 | Every DoD item checked | **Built** — Netlify deploy + first stream open |
 
 ## Sprint 0 — what's done
 - [x] Vite + React + TS + Tailwind app; v1 moved to `legacy/v1/` (still builds with `python3 legacy/v1/build.py`).
@@ -47,6 +47,24 @@ Fake webcam (face-sheet frames as the performer) → studio → `tools/fake-obs.
 - [x] Studio **Mic** card: device picker, live meter with the gate line, gate slider, "Mic moves the mouth" toggle. One mic stream, shared with S3 captions.
 - [x] `docs/s2-ten-moves.jpg`: the PRD's 10 test moves rendered from rig states (`e2e/poses.html`, `e2e/s2-poses.mjs`).
 - [x] `e2e/s2-smoke.mjs` 7/7: no camera + fake mic → mouth opens to 0.76 and closes between sounds on the OBS page, vowels picked, toggle off closes it. S1 smoke still 10/10. 73 unit tests.
+
+## Sprint 4 — what's done (Dec 15)
+- [x] Hotkeys (R10) through OBS, so they work while SF6 has focus: a scene with "BRB" in its name = BRB freeze (and back live on leaving), hiding a "caption" source = hide captions + pause Twitch CC, toggling a "Jafar Recalibrate" source = recalibrate. Studio-tab keys Alt+B/L/C/K. Stream Deck works via its OBS scene/source actions. `src/bridge/triggers.ts`, tested.
+- [x] Hardening (R6): OBS reconnect with backoff (proven: 2.5 s after an OBS restart); camera and mic auto-retry every 3 s after unplugging; caption worker restarts itself if it crashes; tracker rebuilt after ~1 s of failures; hidden-tab loop falls back to a timer; amber banner when Chrome slows the studio.
+- [x] `tools/jafar-studio.cmd`: opens the studio in its own Chrome window with background throttling off, so tracking keeps going while SF6 covers it. `npm run stream`: build + serve on :5173.
+- [x] README rewritten: one-time OBS setup step by step (websocket, two Browser Sources, hotkey sources), every-stream checklist, card guide, troubleshooting, known limits, dev/test, credits.
+- [x] CI: typecheck + tests on every push (`.github/workflows/ci.yml`).
+- [x] Netlify project `jafar-vtuber-live` created (no badge anywhere). **First deploy waits on Nabil's OK** (auto mode blocked the source upload).
+- [x] `e2e/s4-soak.mjs` through fake OBS, puppet and captions in separate processes: 12/12. 4-min run: 30–31 rig msgs/s, 0 drops outside the restart, studio heap 11→12 MB, puppet 2 MB flat, 63 caption lines, lag ~0.9 s. Earlier 7-min run: same rates, 101 CC lines. 95 unit tests; S1 10/10 and S2 7/7 smoke still pass.
+
+## Definition of Done — status
+- [ ] All P0 acceptance checks pass on the streaming PC — **needs Nabil** (lists under each sprint)
+- [ ] One 60+ minute test stream as Jafar with captions and SF6, no crashes — **needs Nabil**
+- [x] Unit tests cover rig mapping, smoothing and the caption replace list, and run in CI
+- [x] Settings export/import work, and a restart keeps calibration
+- [x] README covers OBS setup step by step (websocket, two Browser Sources, hotkeys), architecture and known limits
+- [ ] Deployed to Netlify with no badge — project created; deploy waits on approval. Every sprint pushed to GitHub ✓
+- [x] Change Log row added; Projects row points at the PRD
 
 ## Sprint 3 — what's done (Dec 15)
 - [x] Moonshine Tiny (quantized ONNX, from Moonshine's official npm package `@moonshine-ai/moonshine-js@0.1.29`, MIT) on ONNX Runtime Web in a Web Worker; self-hosted by `tools/fetch-models.mjs`. Loads in ~2 s, warm-up 0.2 s.

@@ -10,6 +10,8 @@ export class Captioner {
   stats: CaptionStats = { state: 'off', lastMs: 0, lagMs: 0, lines: 0 };
   onLine?: (text: string, final: boolean) => void;
   onStats?: () => void;
+  /** The worker died (out of memory, wasm fault). The engine restarts captions. */
+  onCrash?: () => void;
   private worker?: Worker; private seg = new Segmenter();
   private running = false; private ready = false; private inflight = 0; private pendingPartial?: SegEvent;
   private finalized = new Set<number>(); private sentAt = new Map<number, number>();
@@ -24,11 +26,11 @@ export class Captioner {
     this.set('loading caption model…');
     this.worker = new Worker(new URL('./stt.worker.ts', import.meta.url), { type: 'module' });
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.receive(e.data);
-    this.worker.onerror = e => this.set(`caption worker crashed: ${e.message}`);
+    this.worker.onerror = e => { this.set(`caption worker crashed (${e.message}), restarting…`); this.stop(false); this.onCrash?.(); };
     this.running = true;
     this.send({ type: 'init', base });
   }
-  stop() { this.worker?.terminate(); this.worker = undefined; this.running = this.ready = false; this.inflight = 0; this.set('off'); }
+  stop(report = true) { this.worker?.terminate(); this.worker = undefined; this.running = this.ready = false; this.inflight = 0; this.pendingPartial = undefined; if (report) this.set('off'); }
   get on() { return this.running; }
 
   /** Feed 16 kHz mono audio from the mic. */
