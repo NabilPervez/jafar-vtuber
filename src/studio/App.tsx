@@ -31,15 +31,17 @@ export function App() {
   const [copied, setCopied] = useState('');
   const preview = useRef<HTMLCanvasElement>(null);
   const camBox = useRef<HTMLDivElement>(null);
+  const overlay = useRef<HTMLCanvasElement>(null);
 
   const update = (p: Partial<Settings>) => setSettings(s => sanitize({ ...s, ...p }));
   useEffect(() => { engine.settings = settings; saveSettings(settings); }, [settings, engine]);
   useEffect(() => {
     engine.onChange = () => force(x => x + 1);
-    engine.onCalibrated = c => update({ calibration: c });
+    engine.onCalibrated = c => setSettings(s => sanitize({ ...s, calibration: { ...s.calibration, ...c } }));
     engine.connect();
     if (preview.current) void engine.attachPreview(preview.current);
     camBox.current?.appendChild(engine.videoEl);
+    if (overlay.current) engine.attachOverlay(overlay.current);
     engine.videoEl.className = 'w-full rounded-lg -scale-x-100';
     const ro = new ResizeObserver(([e]) => engine.resizePreview(e.contentRect.width, e.contentRect.height));
     if (preview.current) ro.observe(preview.current);
@@ -86,19 +88,32 @@ export function App() {
             <option value="">Default camera</option>
             {cams.map((c, i) => <option key={c.deviceId || i} value={c.deviceId}>{c.label || `Camera ${i + 1}`}</option>)}
           </select>
+          <div className="mb-2 flex gap-2 text-sm" role="group" aria-label="Tracker">
+            {(['holistic', 'face'] as const).map(t => (
+              <button key={t} className={settings.tracker === t ? primary : btn} onClick={() => update({ tracker: t })}>{t === 'holistic' ? 'Face + body + hands' : 'Face only'}</button>
+            ))}
+          </div>
           <div className="flex gap-2">
-            <button className={primary} onClick={() => void engine.startCamera()}>Start camera</button>
+            <button className={primary} onClick={() => void engine.startCamera()}>{st.camera === 'off' ? 'Start camera' : 'Restart camera'}</button>
             <button className={btn} onClick={() => engine.calibrate()}>Calibrate</button>
           </div>
-          <p className="mt-2 text-xs text-muted">{st.camera} · {st.trackFps} fps · face {st.face ? 'seen' : 'lost'}</p>
-          <div ref={camBox} className="mt-2 w-40" />
+          <p className="mt-2 text-xs text-muted" data-testid="cam-status">{st.camera} · {st.trackFps} fps</p>
+          {st.tracker && <p className="text-xs text-muted">{st.tracker}</p>}
+          <p className="text-xs text-muted">face {st.face ? 'seen' : 'lost'}{settings.tracker === 'holistic' && <> · shoulders {st.body ? 'seen' : 'lost'} · hands L {st.hands[0]} / R {st.hands[1]}</>}</p>
+          <div className={`relative mt-2 w-48 ${st.camera.startsWith("tracking") ? "" : "hidden"}`}>
+            <div ref={camBox} />
+            <canvas ref={overlay} className="pointer-events-none absolute inset-0 h-full w-full -scale-x-100" aria-hidden="true" />
+          </div>
+          <p className="mt-1 text-xs text-muted">Calibrate sitting how you stream: neutral face, shoulders level, hands down.</p>
         </Card>
 
         <Card title="Tuning">
           <Slider label="Head motion" value={settings.head} min={0} max={2} step={0.05} onChange={v => update({ head: v })} />
           <Slider label="Mouth sensitivity" value={settings.mouth} min={0.5} max={3} step={0.05} onChange={v => update({ mouth: v })} />
           <Slider label="Blink threshold" value={settings.blink} min={0.2} max={0.8} step={0.02} onChange={v => update({ blink: v })} />
+          {settings.tracker === 'holistic' && <Slider label="Shoulders + lean" value={settings.body} min={0} max={2} step={0.05} onChange={v => update({ body: v })} />}
           <Slider label="Smoothing" value={settings.smoothing} min={0} max={1} step={0.05} onChange={v => update({ smoothing: v })} />
+          {settings.tracker === 'holistic' && <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={settings.hands} onChange={e => update({ hands: e.target.checked })} /> Track hands</label>}
           <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={settings.mirror} onChange={e => update({ mirror: e.target.checked })} /> Mirror</label>
           <label className="mt-1 flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={settings.preview} onChange={e => update({ preview: e.target.checked })} /> Preview (turn off while streaming to save GPU)</label>
           <div className="mt-3 flex flex-wrap gap-2">

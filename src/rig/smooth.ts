@@ -19,6 +19,8 @@ export class OneEuro {
 export class RigSmoother<K extends string> {
   private f = new Map<K, OneEuro>();
   constructor(private keys: readonly K[]) {}
+  /** Forget history for these keys, so a value that reappears (a hand coming back into frame) jumps instead of gliding in. */
+  reset(keys: readonly K[]) { for (const k of keys) this.f.get(k)?.reset(); }
   apply(values: Record<K, number>, tSec: number, strength: number, skip: ReadonlySet<K> = new Set()) {
     const minCutoff = 0.4 + (1 - Math.min(1, Math.max(0, strength))) * 6;
     for (const k of this.keys) {

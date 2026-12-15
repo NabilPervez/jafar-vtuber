@@ -1,44 +1,59 @@
-import { FaceTracker, openCamera, cameraError } from '../track/faceTracker';
+import { createTracker, openCamera, cameraError, type TrackFrame, type Tracker } from '../track/tracker';
 import { mapFace } from '../rig/faceMap';
+import { HAND_NAMES, HandPoseFilter, assignHands, classifyHand, handPosition, mapShoulders, shoulderLine, type Pt } from '../rig/bodyMap';
 import { RigSmoother } from '../rig/smooth';
 import { Idle } from '../rig/idle';
-import { neutralRig, type RigState } from '../rig/state';
+import { HandPose, neutralRig, type RigState } from '../rig/state';
 import { capMsg, cmdMsg, rigMsg, type Command } from '../bridge/protocol';
 import { LocalTransport, ObsTransport, type LinkStatus, type Transport } from '../bridge/transport';
 import { Puppet2D, loadImage } from '../render/puppet2d';
 import { pickArt } from '../render/art';
 import type { Settings } from './settings';
 
-const SMOOTHED = ['yaw', 'pitch', 'roll', 'jaw', 'smile', 'gazeX', 'gazeY', 'brow'] as const;
+const SMOOTHED = ['yaw', 'pitch', 'roll', 'jaw', 'smile', 'gazeX', 'gazeY', 'brow', 'shoulderTilt', 'lean', 'handLx', 'handLy', 'handRx', 'handRy'] as const;
+type Smoothed = (typeof SMOOTHED)[number];
+const BODY = ['shoulderTilt', 'lean'] as const;
+const HAND_KEYS = { L: ['handL', 'handLx', 'handLy'], R: ['handR', 'handRx', 'handRy'] } as const;
 const SEND_HZ = 30;
+const LOST_MS = 500;
 
-export interface EngineStatus { link: LinkStatus; linkDetail: string; camera: string; trackFps: number; sendRate: number; face: boolean; demo: boolean }
+export interface EngineStatus {
+  link: LinkStatus; linkDetail: string; camera: string; trackFps: number; sendRate: number; face: boolean; demo: boolean;
+  tracker: string; body: boolean; hands: [string, string];
+}
 export interface RemoteStat { rate: number; dropped: number; p50: number; p95: number; fps?: number; at: number }
+type CalSample = { yaw: number; pitch: number; roll: number; jaw: number };
+type BodySample = { tilt: number; cx: number; width: number };
 
 /** Everything that runs per frame in the studio, outside React: camera → tracker → rig state → bridge + local preview. */
 export class Engine {
   settings: Settings;
-  status: EngineStatus = { link: 'idle', linkDetail: '', camera: 'off', trackFps: 0, sendRate: 0, face: false, demo: false };
+  status: EngineStatus = { link: 'idle', linkDetail: '', camera: 'off', trackFps: 0, sendRate: 0, face: false, demo: false, tracker: '', body: false, hands: ['hidden', 'hidden'] };
   remote: { output?: RemoteStat; captions?: RemoteStat } = {};
   onChange?: () => void;
   private link?: Transport; private unsub: (() => void)[] = [];
-  private tracker = new FaceTracker(); private video = document.createElement('video');
+  private tracker: Tracker; private video = document.createElement('video');
   private smoother = new RigSmoother(SMOOTHED); private idle = new Idle();
-  private rig: RigState = neutralRig(); private raw: { yaw: number; pitch: number; roll: number; jaw: number } | null = null;
-  private lastFaceAt = -1e9; private seq = { rig: 0, cap: 0, cmd: 0 }; /* per kind, so receivers count real gaps */ private lastSend = 0; private sends: number[] = []; private tracks: number[] = [];
-  private calibrateUntil = 0; private calSamples: { yaw: number; pitch: number; roll: number; jaw: number }[] = [];
-  private lastRaw: Record<string, number> = {};
-  private puppet?: Puppet2D; private raf = 0; private prev = performance.now();
-  onCalibrated?: (c: Settings['calibration']) => void;
+  private handFilter = { L: new HandPoseFilter(), R: new HandPoseFilter() };
+  private rig: RigState = neutralRig();
+  private lastFaceAt = -1e9; private lastBodyAt = -1e9;
+  private seq = { rig: 0, cap: 0, cmd: 0 }; /* per kind, so receivers count real gaps */
+  private lastSend = 0; private sends: number[] = []; private tracks: number[] = [];
+  private calibrateUntil = 0; private calSamples: CalSample[] = []; private bodySamples: BodySample[] = [];
+  private lastRaw: Record<string, number | string> = {};
+  private lastFrame: TrackFrame | null = null;
+  private puppet?: Puppet2D; private overlay?: HTMLCanvasElement; private raf = 0; private prev = performance.now();
+  onCalibrated?: (c: Partial<Settings['calibration']>) => void;
 
   constructor(settings: Settings) {
     this.settings = settings;
+    this.tracker = createTracker(settings.tracker);
     this.video.muted = true; this.video.playsInline = true;
     this.raf = requestAnimationFrame(this.frame);
     (window as unknown as { __engine: Engine }).__engine = this; // test hook (e2e)
   }
-  /** Test hook: latest raw blendshapes/angles and the rig state being sent. */
-  debugSnapshot() { return { rig: { ...this.rig }, raw: this.lastRaw }; }
+  /** Test hook: latest raw tracker values and the rig state being sent. */
+  debugSnapshot() { return { rig: { ...this.rig }, raw: this.lastRaw, tracker: this.tracker.kind }; }
   get videoEl() { return this.video; }
 
   connect() {
@@ -57,19 +72,36 @@ export class Engine {
     const r = canvas.getBoundingClientRect(); this.puppet.resize(r.width, r.height);
   }
   resizePreview(w: number, h: number) { this.puppet?.resize(w, h); }
+  /** Landmark overlay drawn over the camera thumbnail, so you can see what the tracker sees. */
+  attachOverlay(canvas: HTMLCanvasElement) { this.overlay = canvas; }
 
   async startCamera() {
     try {
-      this.setCam('loading tracker…');
-      if (!this.tracker.ready) await this.tracker.init();
+      const want = this.settings.tracker;
+      if (this.tracker.kind !== want) { this.tracker.close(); this.tracker = createTracker(want); }
+      if (!this.tracker.ready) {
+        this.setCam(`loading ${this.tracker.kind === 'holistic' ? 'Holistic' : 'Face'} tracker…`);
+        try { await this.tracker.init(); }
+        catch (e) {
+          if (this.tracker.kind !== 'holistic') throw e;
+          // Holistic is the bigger model; if it won't load, keep streaming with the S0 face tracker.
+          this.tracker.close(); this.tracker = createTracker('face');
+          this.setCam(`Holistic failed (${(e as Error)?.message ?? e}); loading Face only…`);
+          await this.tracker.init();
+        }
+      }
       this.setCam('starting camera…');
       const old = this.video.srcObject as MediaStream | null; old?.getTracks().forEach(t => t.stop());
       this.video.srcObject = await openCamera(this.settings.cameraId || undefined);
       await this.video.play();
-      this.setCam(`tracking (${this.tracker.delegate})`);
+      this.status = { ...this.status, tracker: `${this.tracker.kind} · ${this.tracker.delegate} · models ${this.tracker.source}` };
+      this.setCam('tracking');
     } catch (e) { this.setCam(cameraError(e)); }
   }
-  calibrate() { this.calSamples = []; this.calibrateUntil = performance.now() + 900; this.setCam('calibrating… hold a neutral face'); }
+  calibrate() {
+    this.calSamples = []; this.bodySamples = []; this.calibrateUntil = performance.now() + 1200;
+    this.setCam(this.tracker.kind === 'holistic' ? 'calibrating… neutral face, sit straight, shoulders level' : 'calibrating… hold a neutral face');
+  }
   setDemo(on: boolean) { this.status = { ...this.status, demo: on }; this.onChange?.(); }
 
   sendCaption(text: string, final: boolean) {
@@ -80,32 +112,77 @@ export class Engine {
 
   private setCam(c: string) { this.status = { ...this.status, camera: c }; this.onChange?.(); }
 
+  /** Apply one tracker frame to the rig. Fields the frame doesn't cover keep their last value. */
+  private applyFrame(r: TrackFrame, now: number, t: number) {
+    const s = this.settings; const rig = this.rig;
+    if (r.face) {
+      this.lastFaceAt = now;
+      const { bs, angles } = r.face;
+      const raw = { ...angles, jaw: bs.jawOpen ?? 0 };
+      this.lastRaw = { ...angles, jawOpen: raw.jaw, blinkL: bs.eyeBlinkLeft ?? 0, blinkR: bs.eyeBlinkRight ?? 0, smile: ((bs.mouthSmileLeft ?? 0) + (bs.mouthSmileRight ?? 0)) / 2 };
+      if (now < this.calibrateUntil) this.calSamples.push(raw);
+      Object.assign(rig, mapFace(bs, angles, s.calibration, { head: s.head, mouth: s.mouth, blink: s.blink, mirror: s.mirror }), { face: 1 });
+    }
+    if (r.pose) {
+      if (now < this.calibrateUntil) { const l = shoulderLine(r.pose, r.aspect); if (l) this.bodySamples.push(l); }
+      const b = mapShoulders(r.pose, r.aspect, s.calibration, { body: s.body, mirror: s.mirror });
+      if (b) { Object.assign(rig, b); this.lastBodyAt = now; this.lastRaw.tilt = b.shoulderTilt; this.lastRaw.lean = b.lean; }
+    }
+    // Hands: viewer-left is the subject's left in a mirrored (selfie) view.
+    const { left, right } = s.hands ? assignHands(r.leftHand, r.rightHand, r.pose, r.aspect) : { left: undefined, right: undefined };
+    const sides: ['L' | 'R', Pt[] | undefined][] = [['L', s.mirror ? left : right], ['R', s.mirror ? right : left]];
+    for (const [side, h] of sides) {
+      const [kPose, kx, ky] = HAND_KEYS[side];
+      const was = rig[kPose];
+      const shown = s.hands ? this.handFilter[side].push(classifyHand(h), now) : HandPose.Hidden;
+      if (h && shown !== HandPose.Hidden) {
+        const p = handPosition(h, s.mirror);
+        if (was === HandPose.Hidden) this.smoother.reset([kx, ky]);
+        rig[kx] = p.x; rig[ky] = p.y;
+      }
+      rig[kPose] = shown;
+      this.lastRaw[`hand${side}`] = HAND_NAMES[classifyHand(h)];
+    }
+    this.smoother.apply(rig as Record<Smoothed, number>, t, s.smoothing);
+  }
+
+  private finishCalibration() {
+    this.calibrateUntil = 0;
+    const avg = <T extends Record<string, number>>(xs: T[], k: keyof T) => xs.reduce((a, x) => a + x[k], 0) / xs.length;
+    const out: Partial<Settings['calibration']> = {};
+    if (this.calSamples.length) Object.assign(out, { yaw: avg(this.calSamples, 'yaw'), pitch: avg(this.calSamples, 'pitch'), roll: avg(this.calSamples, 'roll'), jaw: avg(this.calSamples, 'jaw') });
+    if (this.bodySamples.length) Object.assign(out, { tilt: avg(this.bodySamples, 'tilt'), cx: avg(this.bodySamples, 'cx'), width: avg(this.bodySamples, 'width') });
+    if (!Object.keys(out).length) { this.setCam('calibration failed: no face or shoulders seen'); return; }
+    this.onCalibrated?.(out);
+    const what = [this.calSamples.length && 'face', this.bodySamples.length && 'shoulders'].filter(Boolean).join(' + ');
+    this.setCam(`tracking (calibrated: ${what})`);
+  }
+
   private frame = (now: number) => {
     const t = now / 1000, dt = Math.min(0.1, (now - this.prev) / 1000); this.prev = now;
-    const s = this.settings;
-    let r: ReturnType<FaceTracker['detect']>;
+    let r: TrackFrame | null | undefined;
     try { r = this.tracker.detect(this.video, now); } catch { r = undefined; }
-    if (r) {
-      this.lastFaceAt = now; this.tracks.push(now);
-      this.raw = { ...r.angles, jaw: r.bs.jawOpen ?? 0 };
-      this.lastRaw = { ...r.angles, jawOpen: r.bs.jawOpen ?? 0, blinkL: r.bs.eyeBlinkLeft ?? 0, blinkR: r.bs.eyeBlinkRight ?? 0, smile: ((r.bs.mouthSmileLeft ?? 0) + (r.bs.mouthSmileRight ?? 0)) / 2 };
-      if (now < this.calibrateUntil) this.calSamples.push(this.raw);
-      const m = mapFace(r.bs, r.angles, s.calibration, { head: s.head, mouth: s.mouth, blink: s.blink, mirror: s.mirror });
-      Object.assign(this.rig, m, { face: 1 });
-      this.smoother.apply(this.rig as Record<(typeof SMOOTHED)[number], number>, t, s.smoothing);
-    }
-    if (this.calibrateUntil && now >= this.calibrateUntil) {
-      this.calibrateUntil = 0;
-      const n = this.calSamples.length;
-      if (n) {
-        const avg = (k: 'yaw' | 'pitch' | 'roll' | 'jaw') => this.calSamples.reduce((a, x) => a + x[k], 0) / n;
-        this.onCalibrated?.({ yaw: avg('yaw'), pitch: avg('pitch'), roll: avg('roll'), jaw: avg('jaw') });
-        this.setCam('tracking (calibrated)');
-      } else this.setCam('calibration failed: no face seen');
-    }
-    const faceNow = now - this.lastFaceAt < 500;
+    if (r !== undefined) { this.tracks.push(now); this.lastFrame = r; this.drawOverlay(); }
+    if (r) this.applyFrame(r, now, t);
+    else { this.handFilter.L.tick(now); this.handFilter.R.tick(now); }
+    // hand poses come from the filters (which hide a hand after it's been gone a moment), or none when hands are off
+    this.rig.handL = this.settings.hands ? this.handFilter.L.pose : HandPose.Hidden;
+    this.rig.handR = this.settings.hands ? this.handFilter.R.pose : HandPose.Hidden;
+    if (this.calibrateUntil && now >= this.calibrateUntil) this.finishCalibration();
+
+    const faceNow = now - this.lastFaceAt < LOST_MS, bodyNow = now - this.lastBodyAt < LOST_MS;
     if (this.status.demo) this.rig = demoRig(t);
-    else if (!faceNow) { this.rig = this.idle.step(this.rig, t, dt); this.rig.face = 0; }
+    else {
+      if (!faceNow) {
+        // Idle drives the face; keep live body and hands if only the face dropped (turned away, hand over face).
+        const keep = { shoulderTilt: this.rig.shoulderTilt, lean: this.rig.lean };
+        this.rig = this.idle.step(this.rig, t, dt); this.rig.face = 0;
+        if (bodyNow) Object.assign(this.rig, keep);
+      } else if (!bodyNow) {
+        const decay = Math.pow(0.9, dt * 60);
+        for (const k of BODY) this.rig[k] *= decay;
+      }
+    }
 
     if (now - this.lastSend >= 1000 / SEND_HZ - 2) {
       this.lastSend = now; this.sends.push(now);
@@ -113,22 +190,52 @@ export class Engine {
     }
     while (this.sends.length && now - this.sends[0] > 1000) this.sends.shift();
     while (this.tracks.length && now - this.tracks[0] > 1000) this.tracks.shift();
-    if (this.status.face !== faceNow || Math.abs(this.status.sendRate - this.sends.length) > 2 || Math.abs(this.status.trackFps - this.tracks.length) > 2) {
-      this.status = { ...this.status, face: faceNow, sendRate: this.sends.length, trackFps: this.tracks.length }; this.onChange?.();
+    const hands: [string, string] = [HAND_NAMES[this.rig.handL] ?? 'hidden', HAND_NAMES[this.rig.handR] ?? 'hidden'];
+    const st = this.status;
+    if (st.face !== faceNow || st.body !== bodyNow || st.hands[0] !== hands[0] || st.hands[1] !== hands[1]
+      || Math.abs(st.sendRate - this.sends.length) > 2 || Math.abs(st.trackFps - this.tracks.length) > 2) {
+      this.status = { ...st, face: faceNow, body: bodyNow, hands, sendRate: this.sends.length, trackFps: this.tracks.length }; this.onChange?.();
     }
-    if (s.preview) this.puppet?.draw(this.rig, t); // OBS draws Jafar anyway; preview off frees CPU/GPU while streaming
+    if (this.settings.preview) this.puppet?.draw(this.rig, t); // OBS draws Jafar anyway; preview off frees CPU/GPU while streaming
     this.raf = requestAnimationFrame(this.frame);
   };
 
-  dispose() { cancelAnimationFrame(this.raf); this.link?.close(); this.unsub.forEach(f => f()); (this.video.srcObject as MediaStream | null)?.getTracks().forEach(x => x.stop()); }
+  private drawOverlay() {
+    const c = this.overlay; if (!c || !this.settings.preview) return;
+    const w = c.clientWidth, h = c.clientHeight; if (!w || !h) return;
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const g = c.getContext('2d'); if (!g) return;
+    g.clearRect(0, 0, w, h);
+    const f = this.lastFrame; if (!f) return;
+    const dots = (pts: Pt[] | undefined, ids: number[] | null, color: string, r = 2) => {
+      if (!pts) return; g.fillStyle = color;
+      for (const i of ids ?? pts.map((_, j) => j)) { const p = pts[i]; if (!p || (p.visibility ?? 1) < 0.5) continue; g.beginPath(); g.arc(p.x * w, p.y * h, r, 0, 7); g.fill(); }
+    };
+    if (f.pose) {
+      const a = f.pose[11], b = f.pose[12];
+      if (a && b) { g.strokeStyle = '#7dd3fc'; g.lineWidth = 2; g.beginPath(); g.moveTo(a.x * w, a.y * h); g.lineTo(b.x * w, b.y * h); g.stroke(); }
+      dots(f.pose, [0, 11, 12, 13, 14, 15, 16], '#7dd3fc', 3);
+    }
+    dots(f.leftHand, null, '#f472b6'); dots(f.rightHand, null, '#a78bfa');
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf); this.link?.close(); this.unsub.forEach(f => f()); this.tracker.close();
+    (this.video.srcObject as MediaStream | null)?.getTracks().forEach(x => x.stop());
+  }
 }
 
-/** Synthetic motion for testing the OBS link without a camera: head sway, talking mouth, blinks. */
+/** Synthetic motion for testing the OBS link without a camera: head sway, talking mouth, blinks, shoulders, hand poses. */
 export function demoRig(t: number): RigState {
   const r = neutralRig();
   r.yaw = Math.sin(t * 0.9) * 0.35; r.pitch = Math.sin(t * 0.6) * 0.12; r.roll = Math.sin(t * 0.7) * 0.08;
   r.jaw = Math.max(0, Math.sin(t * 9) * Math.sin(t * 1.3)) * 0.9;
   const b = (t % 3.2) < 0.18 ? Math.sin((t % 3.2) / 0.18 * Math.PI) : 0; r.blinkL = r.blinkR = b;
   r.gazeX = Math.sin(t * 0.5) * 0.5; r.smile = 0.3 + Math.sin(t * 0.3) * 0.3; r.face = 1;
+  r.shoulderTilt = Math.sin(t * 0.45) * 0.12; r.lean = Math.sin(t * 0.35) * 0.4;
+  // cycle every hand pose, one hand at a time, every 2 s
+  const step = Math.floor(t / 2) % 10;
+  if (step < 5) { r.handR = step; r.handRx = 0.7 + Math.sin(t) * 0.08; r.handRy = 0.65; }
+  else { r.handL = step - 5; r.handLx = 0.3 + Math.sin(t) * 0.08; r.handLy = 0.65; }
   return r;
 }

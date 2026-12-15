@@ -1,7 +1,7 @@
 # Jafar VTuber Live
 
 Stream as Jafar: webcam tracking in Chrome drives a 2D puppet of the character in OBS, with live captions on the way.
-PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw · Status: Sprint 0 built (see `SPRINT.md`).
+PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw · Status: Sprint 1 built (see `SPRINT.md`).
 
 ## How it fits together
 ```
@@ -25,9 +25,17 @@ Run the studio from localhost, not a hosted URL: Chrome may block a public page 
 2. In the studio: **OBS link → OBS websocket**, enter the password, **Connect** (dot turns green).
 3. Copy the **puppet** URL → OBS **Browser Source**, 1080×1080. Copy the **captions** URL → Browser Source, 1920×300.
 4. Click **Start demo motion**. Jafar should move in OBS; the Bridge test card should read about 30/s, 0 dropped.
-5. **Start camera** → look straight ahead → **Calibrate**. While streaming, untick **Preview** to save GPU (OBS draws Jafar anyway).
+5. **Start camera** → sit how you stream (neutral face, shoulders level, hands down) → **Calibrate**. While streaming, untick **Preview** to save GPU (OBS draws Jafar anyway).
 
 The URLs contain your websocket password, so keep them off stream. No OBS handy? Pick **Local test** and open the URLs in other tabs of the same browser.
+
+## Tracking (Sprint 1)
+- **Face + body + hands** (default) uses MediaPipe Holistic Landmarker: face blendshapes, head angles rebuilt from face landmarks, shoulder tilt and sideways lean from the pose, and each hand read as open, point, fist or thumbs up. **Face only** is the lighter S0 tracker; the studio also drops to it by itself if Holistic won't load.
+- The camera thumbnail shows what the tracker sees: shoulders in blue, your left hand in pink, right in violet.
+- A pose must hold for 3 frames before the drawn hand switches, and a hand hides 0.3 s after it leaves the frame, so one-frame misreads don't flicker.
+- **Shoulders + lean** scales body motion; **Track hands** turns hands off. Calibration stores both face and shoulder neutral, and old settings files still import.
+- Models are self-hosted: `npm run dev` / `npm run build` copy the MediaPipe wasm from `node_modules` and download Google's official `.task` models into `public/` (gitignored, about 17 MB). Offline on first run? The studio falls back to Google's URLs; run `npm run models` once online. `npm run models -- --force` re-downloads.
+- The puppet doesn't draw shoulders or hands yet. That's Sprint 2; the values already reach OBS.
 
 ## Test without OBS or a webcam
 ```bash
@@ -36,10 +44,14 @@ python3 e2e/make_actor.py /tmp/actor.y4m 18     # fake webcam: face-sheet frames
 npx vite --host 127.0.0.1                      # dev server (OBS pages load from 127.0.0.1 = separate process, like OBS)
 node e2e/record.mjs /tmp/actor.y4m /tmp/rec 24  # drives the studio, records e2e/harness.html with Chrome's screencast
 ```
+`node e2e/s1-smoke.mjs` (needs `npm run dev`) checks self-hosted assets, that demo motion's shoulders, lean and all four hand poses reach the OBS page, tracker settings persist, and that a model that can't load ends in a readable message. Both E2E scripts need `playwright-core` (`npm i --no-save playwright-core`).
+
 If Google's model host is unreachable, set `MP_FACE_MODEL=/path/face_landmarker.task`; `e2e/routes.mjs` also serves the MediaPipe wasm from `node_modules`.
 
 ## Budget bench
 Open `/bench.html` with SF6 and OBS running. It measures Face and Holistic Landmarker fps and per-frame cost over 20 s each.
+
+**Head angle check** runs both trackers on the same frames for 15 s while you turn, nod and tilt. Holistic has no head-pose matrix, so its angles are rebuilt from face landmarks; each axis should read r > 0.8. FLIPPED means an axis is reversed.
 
 ## Art
 - `art/sheets/`: GPT turnaround, face sheet (neutral, blink, smile, angry, surprised, A I U E O) and hand sheet.
@@ -51,10 +63,10 @@ Open `/bench.html` with SF6 and OBS running. It measures Face and Holistic Landm
 ## Layout
 | Path | What |
 |---|---|
-| `src/rig/` | Rig state contract, face mapping, one-euro smoothing, idle fallback |
+| `src/rig/` | Rig state contract, face mapping, body + hand mapping (`bodyMap.ts`), one-euro smoothing, idle fallback |
 | `src/bridge/` | Message protocol + transports (obs-websocket, local BroadcastChannel) |
 | `src/render/puppet2d.ts` | WebGL mesh-warp puppet (from v1) |
-| `src/track/` | MediaPipe trackers and camera helpers |
+| `src/track/tracker.ts` | Holistic and Face trackers, self-hosted asset lookup, camera helpers |
 | `src/studio/` | Control page (React) |
 | `src/output/`, `src/captions/` | OBS pages |
 | `legacy/v1/` | Original single-file puppet (Oct 2026) |

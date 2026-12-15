@@ -2,7 +2,8 @@
 <script type="module">
 // Dev tool: find eye/mouth/face positions in a piece of art with Face Landmarker (IMAGE mode). ?art=/art/jafar-v2.png
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
-import { WASM_URL, FACE_MODEL } from '/src/track/faceTracker.ts';
+import { resolveAssets } from '/src/track/tracker.ts';
+const { wasm: WASM_URL, model: FACE_MODEL } = await resolveAssets('face');
 const src = new URLSearchParams(location.search).get('art') || '/art/jafar-v2.png';
 const img = new Image(); img.src = src; await img.decode();
 const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;

@@ -2,12 +2,16 @@
 export interface Settings {
   obsUrl: string; obsPassword: string; transport: 'obs' | 'local';
   cameraId: string; head: number; mouth: number; blink: number; smoothing: number; mirror: boolean; preview: boolean;
-  calibration: { yaw: number; pitch: number; roll: number; jaw: number };
+  /** S1: Holistic (face + shoulders + hands) or Face only (cheaper, the S0 tracker). */
+  tracker: 'holistic' | 'face'; body: number; hands: boolean;
+  /** Neutral pose. Face: head angles + resting jaw. Body: shoulder line angle, centre x and width (aspect-scaled image units). */
+  calibration: { yaw: number; pitch: number; roll: number; jaw: number; tilt: number; cx: number; width: number };
 }
 export const DEFAULTS: Settings = {
   obsUrl: 'ws://127.0.0.1:4455', obsPassword: '', transport: 'obs',
   cameraId: '', head: 1, mouth: 1.6, blink: 0.45, smoothing: 0.5, mirror: true, preview: true,
-  calibration: { yaw: 0, pitch: 0, roll: 0, jaw: 0 },
+  tracker: 'holistic', body: 1, hands: true,
+  calibration: { yaw: 0, pitch: 0, roll: 0, jaw: 0, tilt: 0, cx: 0, width: 0 },
 };
 const KEY = 'jafar-live-settings';
 
@@ -24,7 +28,14 @@ export function sanitize(raw: unknown): Settings {
     blink: num(r.blink, DEFAULTS.blink, 0.2, 0.8), smoothing: num(r.smoothing, DEFAULTS.smoothing, 0, 1),
     mirror: typeof r.mirror === 'boolean' ? r.mirror : DEFAULTS.mirror,
     preview: typeof r.preview === 'boolean' ? r.preview : DEFAULTS.preview,
-    calibration: { yaw: num(c.yaw, 0, -2, 2), pitch: num(c.pitch, 0, -2, 2), roll: num(c.roll, 0, -2, 2), jaw: num(c.jaw, 0, 0, 1) },
+    tracker: r.tracker === 'face' ? 'face' : 'holistic',
+    body: num(r.body, DEFAULTS.body, 0, 2),
+    hands: typeof r.hands === 'boolean' ? r.hands : DEFAULTS.hands,
+    calibration: {
+      yaw: num(c.yaw, 0, -2, 2), pitch: num(c.pitch, 0, -2, 2), roll: num(c.roll, 0, -2, 2), jaw: num(c.jaw, 0, 0, 1),
+      // a 0 width means "body not calibrated yet"; mapShoulders then uses the live width
+      tilt: num(c.tilt, 0, -1, 1), cx: num(c.cx, 0, 0, 2), width: num(c.width, 0, 0, 2),
+    },
   };
 }
 export function loadSettings(): Settings { try { return sanitize(JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { return { ...DEFAULTS }; } }

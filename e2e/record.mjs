@@ -21,7 +21,7 @@ const log = [];
 const page = await ctx.newPage();
 page.on('pageerror', e => log.push('pageerror: ' + e.message));
 await page.goto(B + '/');
-await page.evaluate(() => localStorage.setItem('jafar-live-settings', JSON.stringify({ transport: 'obs', obsUrl: 'ws://127.0.0.1:4455', obsPassword: 'jafar-test', smoothing: 0.3, mouth: 3, head: 2, preview: false })));
+await page.evaluate(() => localStorage.setItem('jafar-live-settings', JSON.stringify({ tracker: 'face', transport: 'obs', obsUrl: 'ws://127.0.0.1:4455', obsPassword: 'jafar-test', smoothing: 0.3, mouth: 3, head: 2, preview: false })));
 await page.goto(B + '/e2e/harness.html');
 await page.waitForTimeout(1500);
 
