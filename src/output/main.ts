@@ -1,5 +1,5 @@
 import { Puppet2D, loadImage } from '../render/puppet2d';
-import { pickArt } from '../render/art';
+import { loadHands, pickArt } from '../render/art';
 import { Idle } from '../rig/idle';
 import { RIG_FIELDS, neutralRig, type RigState } from '../rig/state';
 import { LinkStats, statMsg } from '../bridge/protocol';
@@ -15,7 +15,7 @@ if (debug && !debugHidden) dbg.style.display = 'block';
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
 const art = pickArt(q);
-const puppet = new Puppet2D(canvas, await loadImage(art.url), art.rig);
+const puppet = new Puppet2D(canvas, await loadImage(art.url), art.rig, await loadHands());
 const fit = () => puppet.resize(innerWidth, innerHeight);
 addEventListener('resize', fit); fit();
 
@@ -41,7 +41,9 @@ let prev = performance.now();
 const draws: number[] = [];
 function frame(now: number) {
   const t = now / 1000, dt = Math.min(0.1, (now - prev) / 1000); prev = now;
-  const lost = frozen || now - lastRigAt > 500 || target.face === 0;
+  // R8: only idle here when the studio itself goes quiet or BRB is on. A lost face is handled in the studio
+  // (idle head + mic mouth), so its updates keep drawing: covering the camera never freezes Jafar's mouth.
+  const lost = frozen || now - lastRigAt > 500;
   if (lost) {
     shown = idle.step(shown, t, dt);
   } else {

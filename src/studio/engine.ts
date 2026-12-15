@@ -3,11 +3,13 @@ import { mapFace } from '../rig/faceMap';
 import { HAND_NAMES, HandPoseFilter, assignHands, classifyHand, handPosition, mapShoulders, shoulderLine, type Pt } from '../rig/bodyMap';
 import { RigSmoother } from '../rig/smooth';
 import { Idle } from '../rig/idle';
-import { HandPose, neutralRig, type RigState } from '../rig/state';
+import { HandPose, Vowel, neutralRig, type RigState } from '../rig/state';
 import { capMsg, cmdMsg, rigMsg, type Command } from '../bridge/protocol';
 import { LocalTransport, ObsTransport, type LinkStatus, type Transport } from '../bridge/transport';
 import { Puppet2D, loadImage } from '../render/puppet2d';
-import { pickArt } from '../render/art';
+import { loadHands, pickArt } from '../render/art';
+import { Mic, micError } from '../audio/mic';
+import { Envelope, Stable, micOpen, mixMouth, vowelFromBands, vowelFromBlendshapes, type MouthRead } from '../rig/mouth';
 import type { Settings } from './settings';
 
 const SMOOTHED = ['yaw', 'pitch', 'roll', 'jaw', 'smile', 'gazeX', 'gazeY', 'brow', 'shoulderTilt', 'lean', 'handLx', 'handLy', 'handRx', 'handRy'] as const;
@@ -19,7 +21,7 @@ const LOST_MS = 500;
 
 export interface EngineStatus {
   link: LinkStatus; linkDetail: string; camera: string; trackFps: number; sendRate: number; face: boolean; demo: boolean;
-  tracker: string; body: boolean; hands: [string, string];
+  tracker: string; body: boolean; hands: [string, string]; mic: string;
 }
 export interface RemoteStat { rate: number; dropped: number; p50: number; p95: number; fps?: number; at: number }
 type CalSample = { yaw: number; pitch: number; roll: number; jaw: number };
@@ -28,7 +30,7 @@ type BodySample = { tilt: number; cx: number; width: number };
 /** Everything that runs per frame in the studio, outside React: camera → tracker → rig state → bridge + local preview. */
 export class Engine {
   settings: Settings;
-  status: EngineStatus = { link: 'idle', linkDetail: '', camera: 'off', trackFps: 0, sendRate: 0, face: false, demo: false, tracker: '', body: false, hands: ['hidden', 'hidden'] };
+  status: EngineStatus = { link: 'idle', linkDetail: '', camera: 'off', trackFps: 0, sendRate: 0, face: false, demo: false, tracker: '', body: false, hands: ['hidden', 'hidden'], mic: 'off' };
   remote: { output?: RemoteStat; captions?: RemoteStat } = {};
   onChange?: () => void;
   private link?: Transport; private unsub: (() => void)[] = [];
@@ -42,6 +44,10 @@ export class Engine {
   private calibrateUntil = 0; private calSamples: CalSample[] = []; private bodySamples: BodySample[] = [];
   private lastRaw: Record<string, number | string> = {};
   private lastFrame: TrackFrame | null = null;
+  /** Mic for lip-sync now and captions in S3. `micDb` is the live level for the studio meter. */
+  readonly mic = new Mic(); micDb = -100;
+  private micEnv = new Envelope(); private micVowel = new Stable<Vowel>(Vowel.None, 3); private camVowel = new Stable<Vowel>(Vowel.None, 2);
+  private camMouth: MouthRead = { jaw: 0, vowel: Vowel.None };
   private puppet?: Puppet2D; private overlay?: HTMLCanvasElement; private raf = 0; private prev = performance.now();
   onCalibrated?: (c: Partial<Settings['calibration']>) => void;
 
@@ -68,7 +74,7 @@ export class Engine {
 
   async attachPreview(canvas: HTMLCanvasElement) {
     const art = pickArt(new URLSearchParams(location.search));
-    this.puppet = new Puppet2D(canvas, await loadImage(art.url), art.rig);
+    this.puppet = new Puppet2D(canvas, await loadImage(art.url), art.rig, await loadHands());
     const r = canvas.getBoundingClientRect(); this.puppet.resize(r.width, r.height);
   }
   resizePreview(w: number, h: number) { this.puppet?.resize(w, h); }
@@ -102,6 +108,12 @@ export class Engine {
     this.calSamples = []; this.bodySamples = []; this.calibrateUntil = performance.now() + 1200;
     this.setCam(this.tracker.kind === 'holistic' ? 'calibrating… neutral face, sit straight, shoulders level' : 'calibrating… hold a neutral face');
   }
+  async startMic() {
+    try { this.setMic('starting…'); await this.mic.start(this.settings.micId || undefined); this.setMic('on'); }
+    catch (e) { this.setMic(micError(e)); }
+  }
+  stopMic() { this.mic.stop(); this.micDb = -100; this.setMic('off'); }
+  private setMic(m: string) { this.status = { ...this.status, mic: m }; this.onChange?.(); }
   setDemo(on: boolean) { this.status = { ...this.status, demo: on }; this.onChange?.(); }
 
   sendCaption(text: string, final: boolean) {
@@ -121,7 +133,9 @@ export class Engine {
       const raw = { ...angles, jaw: bs.jawOpen ?? 0 };
       this.lastRaw = { ...angles, jawOpen: raw.jaw, blinkL: bs.eyeBlinkLeft ?? 0, blinkR: bs.eyeBlinkRight ?? 0, smile: ((bs.mouthSmileLeft ?? 0) + (bs.mouthSmileRight ?? 0)) / 2 };
       if (now < this.calibrateUntil) this.calSamples.push(raw);
-      Object.assign(rig, mapFace(bs, angles, s.calibration, { head: s.head, mouth: s.mouth, blink: s.blink, mirror: s.mirror }), { face: 1 });
+      const f = mapFace(bs, angles, s.calibration, { head: s.head, mouth: s.mouth, blink: s.blink, mirror: s.mirror });
+      Object.assign(rig, f, { face: 1 });
+      this.camVowel.push(vowelFromBlendshapes(bs, f.jaw));
     }
     if (r.pose) {
       if (now < this.calibrateUntil) { const l = shoulderLine(r.pose, r.aspect); if (l) this.bodySamples.push(l); }
@@ -144,6 +158,22 @@ export class Engine {
       this.lastRaw[`hand${side}`] = HAND_NAMES[classifyHand(h)];
     }
     this.smoother.apply(rig as Record<Smoothed, number>, t, s.smoothing);
+    if (r.face) this.camMouth = { jaw: rig.jaw, vowel: this.camVowel.value };
+  }
+
+  /** Lip-sync (R4) and the face-lost fallback (R8): camera shape when the face is tracked, the mic fills in or takes over. */
+  private mouth(faceNow: boolean, dt: number) {
+    const s = this.settings;
+    let mic: MouthRead | null = null;
+    if (this.mic.running) {
+      const r = this.mic.read();
+      if (r) {
+        this.micDb = r.db;
+        if (s.micMouth) { const open = this.micEnv.step(micOpen(r.db, s.micGate), dt); mic = { jaw: open, vowel: this.micVowel.push(vowelFromBands(r.bands, open)) }; }
+      }
+    }
+    const m = mixMouth(faceNow ? this.camMouth : null, mic);
+    this.rig.jaw = m.jaw; this.rig.vowel = m.vowel;
   }
 
   private finishCalibration() {
@@ -182,6 +212,7 @@ export class Engine {
         const decay = Math.pow(0.9, dt * 60);
         for (const k of BODY) this.rig[k] *= decay;
       }
+      this.mouth(faceNow, dt);
     }
 
     if (now - this.lastSend >= 1000 / SEND_HZ - 2) {
@@ -220,7 +251,7 @@ export class Engine {
   }
 
   dispose() {
-    cancelAnimationFrame(this.raf); this.link?.close(); this.unsub.forEach(f => f()); this.tracker.close();
+    cancelAnimationFrame(this.raf); this.mic.stop(); this.link?.close(); this.unsub.forEach(f => f()); this.tracker.close();
     (this.video.srcObject as MediaStream | null)?.getTracks().forEach(x => x.stop());
   }
 }
@@ -232,6 +263,7 @@ export function demoRig(t: number): RigState {
   r.jaw = Math.max(0, Math.sin(t * 9) * Math.sin(t * 1.3)) * 0.9;
   const b = (t % 3.2) < 0.18 ? Math.sin((t % 3.2) / 0.18 * Math.PI) : 0; r.blinkL = r.blinkR = b;
   r.gazeX = Math.sin(t * 0.5) * 0.5; r.smile = 0.3 + Math.sin(t * 0.3) * 0.3; r.face = 1;
+  r.vowel = r.jaw > 0.08 ? 1 + (Math.floor(t * 4) % 5) : 0; // cycle A I U E O while "talking"
   r.shoulderTilt = Math.sin(t * 0.45) * 0.12; r.lean = Math.sin(t * 0.35) * 0.4;
   // cycle every hand pose, one hand at a time, every 2 s
   const step = Math.floor(t / 2) % 10;

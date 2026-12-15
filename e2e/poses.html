@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>Jafar poses</title>
+<style>body{margin:0;background:#0b1030;color:#eef0ff;font:600 14px Inter,system-ui,sans-serif}
+#grid{display:grid;grid-template-columns:repeat(5,300px);gap:8px;padding:8px}
+figure{margin:0;background:#141a44;border-radius:10px;overflow:hidden}canvas{width:300px;height:300px;display:block}
+figcaption{padding:6px 8px}</style></head>
+<body><div id="grid"></div>
+<script type="module">
+// S2 check sheet: the puppet in the PRD's 10 test moves, drawn from rig states (no camera). Used by e2e/s2-poses.mjs.
+import { Puppet2D, loadImage } from '/src/render/puppet2d.ts';
+import { loadHands, pickArt } from '/src/render/art.ts';
+import { neutralRig } from '/src/rig/state.ts';
+const art = pickArt(new URLSearchParams()); const img = await loadImage(art.url); const hands = await loadHands();
+const moves = [
+  ['1 Neutral', {}],
+  ['2 Turn left + look', { yaw: -0.45, gazeX: -0.8 }],
+  ['3 Nod down', { pitch: 0.35 }],
+  ['4 Head tilt', { roll: 0.22 }],
+  ['5 Blink', { blinkL: 1, blinkR: 1 }],
+  ['6 Talk "A"', { jaw: 0.8, vowel: 1 }],
+  ['7 Talk "O" / "U"', { jaw: 0.35, vowel: 5 }],
+  ['8 Shoulder drop + lean', { shoulderTilt: 0.14, lean: 0.8, roll: 0.05 }],
+  ['9 Point + thumbs up', { handL: 2, handLx: 0.22, handLy: 0.55, handR: 4, handRx: 0.8, handRy: 0.6, jaw: 0.3, vowel: 4 }],
+  ['10 Open hand wave + fist', { handL: 1, handLx: 0.15, handLy: 0.35, handR: 3, handRx: 0.75, handRy: 0.75, smile: 0.8, lean: -0.5 }],
+];
+const grid = document.getElementById('grid');
+for (const [name, rig] of moves) {
+  const fig = document.createElement('figure'), c = document.createElement('canvas'), cap = document.createElement('figcaption');
+  cap.textContent = name; fig.append(c, cap); grid.append(fig);
+  const p = new Puppet2D(c, img, art.rig, hands); p.resize(300, 300, 2);
+  p.draw({ ...neutralRig(), face: 1, ...rig }, 0);
+}
+window.__done = true;
+</script></body></html>

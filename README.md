@@ -1,7 +1,7 @@
 # Jafar VTuber Live
 
 Stream as Jafar: webcam tracking in Chrome drives a 2D puppet of the character in OBS, with live captions on the way.
-PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw · Status: Sprint 1 built (see `SPRINT.md`).
+PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw · Status: Sprint 2 built (see `SPRINT.md`).
 
 ## How it fits together
 ```
@@ -35,7 +35,11 @@ The URLs contain your websocket password, so keep them off stream. No OBS handy?
 - A pose must hold for 3 frames before the drawn hand switches, and a hand hides 0.3 s after it leaves the frame, so one-frame misreads don't flicker.
 - **Shoulders + lean** scales body motion; **Track hands** turns hands off. Calibration stores both face and shoulder neutral, and old settings files still import.
 - Models are self-hosted: `npm run dev` / `npm run build` copy the MediaPipe wasm from `node_modules` and download Google's official `.task` models into `public/` (gitignored, about 17 MB). Offline on first run? The studio falls back to Google's URLs; run `npm run models` once online. `npm run models -- --force` re-downloads.
-- The puppet doesn't draw shoulders or hands yet. That's Sprint 2; the values already reach OBS.
+
+## Puppet and lip-sync (Sprint 2)
+- Jafar sways with your lean, drops a shoulder when you do, and shows one of 4 drawn hand poses per hand where your hand is. See `docs/s2-ten-moves.jpg`.
+- **Mic** card: **Start mic**, then set the gate so the meter turns pink only while you talk. The mouth opens from the mic and takes A, I, U, E or O shapes; the camera's lip shape wins while your face is tracked.
+- Cover the camera or turn away: Jafar keeps breathing, blinking and talking from the mic. He only fully idles if the studio tab stops sending (or you press BRB).
 
 ## Test without OBS or a webcam
 ```bash
@@ -44,7 +48,7 @@ python3 e2e/make_actor.py /tmp/actor.y4m 18     # fake webcam: face-sheet frames
 npx vite --host 127.0.0.1                      # dev server (OBS pages load from 127.0.0.1 = separate process, like OBS)
 node e2e/record.mjs /tmp/actor.y4m /tmp/rec 24  # drives the studio, records e2e/harness.html with Chrome's screencast
 ```
-`node e2e/s1-smoke.mjs` (needs `npm run dev`) checks self-hosted assets, that demo motion's shoulders, lean and all four hand poses reach the OBS page, tracker settings persist, and that a model that can't load ends in a readable message. Both E2E scripts need `playwright-core` (`npm i --no-save playwright-core`).
+`node e2e/s1-smoke.mjs` (needs `npm run dev`) checks self-hosted assets, that demo motion's shoulders, lean and all four hand poses reach the OBS page, tracker settings persist, and that a model that can't load ends in a readable message. `node e2e/s2-smoke.mjs` checks mic-only lip-sync with no camera; `node e2e/s2-poses.mjs out.png` renders the 10 test moves. The E2E scripts need `playwright-core` (`npm i --no-save playwright-core`).
 
 If Google's model host is unreachable, set `MP_FACE_MODEL=/path/face_landmarker.task`; `e2e/routes.mjs` also serves the MediaPipe wasm from `node_modules`.
 

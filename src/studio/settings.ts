@@ -4,13 +4,15 @@ export interface Settings {
   cameraId: string; head: number; mouth: number; blink: number; smoothing: number; mirror: boolean; preview: boolean;
   /** S1: Holistic (face + shoulders + hands) or Face only (cheaper, the S0 tracker). */
   tracker: 'holistic' | 'face'; body: number; hands: boolean;
+  /** S2 mic: device, noise gate in dBFS, and whether it drives the mouth. */
+  micId: string; micGate: number; micMouth: boolean;
   /** Neutral pose. Face: head angles + resting jaw. Body: shoulder line angle, centre x and width (aspect-scaled image units). */
   calibration: { yaw: number; pitch: number; roll: number; jaw: number; tilt: number; cx: number; width: number };
 }
 export const DEFAULTS: Settings = {
   obsUrl: 'ws://127.0.0.1:4455', obsPassword: '', transport: 'obs',
   cameraId: '', head: 1, mouth: 1.6, blink: 0.45, smoothing: 0.5, mirror: true, preview: true,
-  tracker: 'holistic', body: 1, hands: true,
+  tracker: 'holistic', body: 1, hands: true, micId: '', micGate: -45, micMouth: true,
   calibration: { yaw: 0, pitch: 0, roll: 0, jaw: 0, tilt: 0, cx: 0, width: 0 },
 };
 const KEY = 'jafar-live-settings';
@@ -31,6 +33,9 @@ export function sanitize(raw: unknown): Settings {
     tracker: r.tracker === 'face' ? 'face' : 'holistic',
     body: num(r.body, DEFAULTS.body, 0, 2),
     hands: typeof r.hands === 'boolean' ? r.hands : DEFAULTS.hands,
+    micId: typeof r.micId === 'string' ? r.micId.slice(0, 200) : '',
+    micGate: num(r.micGate, DEFAULTS.micGate, -80, -5),
+    micMouth: typeof r.micMouth === 'boolean' ? r.micMouth : DEFAULTS.micMouth,
     calibration: {
       yaw: num(c.yaw, 0, -2, 2), pitch: num(c.pitch, 0, -2, 2), roll: num(c.roll, 0, -2, 2), jaw: num(c.jaw, 0, 0, 1),
       // a 0 width means "body not calibrated yet"; mapShoulders then uses the live width

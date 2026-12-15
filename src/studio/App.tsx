@@ -18,6 +18,23 @@ function Slider({ label, value, min, max, step, onChange }: { label: string; val
     </label>
   );
 }
+/** Live mic level against the gate. Reads the engine directly each frame so React doesn't re-render at 60 fps. */
+function MicMeter({ engine, gate }: { engine: Engine; gate: number }) {
+  const bar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => { if (bar.current) { const db = engine.micDb, pct = Math.max(0, Math.min(100, (db + 80) / 80 * 100)); bar.current.style.width = pct + '%'; bar.current.style.background = db > gate ? '#ff3ea5' : '#4a5490'; } raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf);
+  }, [engine, gate]);
+  const gatePct = (gate + 80) / 80 * 100;
+  return (
+    <div className="relative mt-2 h-3 w-full overflow-hidden rounded bg-navy-900" role="meter" aria-label="Mic level">
+      <div ref={bar} className="h-full w-0 transition-[width] duration-75" />
+      <div className="absolute inset-y-0 w-0.5 bg-flare" style={{ left: `${gatePct}%` }} title="Gate" />
+    </div>
+  );
+}
+
 const btn = 'rounded-lg border border-navy-700 bg-navy-800 px-3 py-2 text-sm hover:border-violet disabled:opacity-40';
 const primary = 'rounded-lg bg-magenta px-3 py-2 text-sm font-semibold text-navy-950 hover:brightness-110';
 const field = 'w-full rounded-lg border border-navy-700 bg-navy-950 px-3 py-2 text-sm text-ink';
@@ -27,6 +44,7 @@ export function App() {
   const engine = useMemo(() => new Engine(settings), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [, force] = useState(0);
   const [cams, setCams] = useState<MediaDeviceInfo[]>([]);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [caption, setCaption] = useState('');
   const [copied, setCopied] = useState('');
   const preview = useRef<HTMLCanvasElement>(null);
@@ -45,8 +63,9 @@ export function App() {
     engine.videoEl.className = 'w-full rounded-lg -scale-x-100';
     const ro = new ResizeObserver(([e]) => engine.resizePreview(e.contentRect.width, e.contentRect.height));
     if (preview.current) ro.observe(preview.current);
-    void navigator.mediaDevices?.enumerateDevices().then(d => setCams(d.filter(x => x.kind === 'videoinput'))).catch(() => {});
-    return () => { ro.disconnect(); engine.dispose(); };
+    const devices = () => void navigator.mediaDevices?.enumerateDevices().then(d => { setCams(d.filter(x => x.kind === 'videoinput')); setMics(d.filter(x => x.kind === 'audioinput')); }).catch(() => {});
+    devices(); navigator.mediaDevices?.addEventListener('devicechange', devices);
+    return () => { ro.disconnect(); navigator.mediaDevices?.removeEventListener('devicechange', devices); engine.dispose(); };
   }, [engine]);
 
   const st = engine.status;
@@ -105,6 +124,22 @@ export function App() {
             <canvas ref={overlay} className="pointer-events-none absolute inset-0 h-full w-full -scale-x-100" aria-hidden="true" />
           </div>
           <p className="mt-1 text-xs text-muted">Calibrate sitting how you stream: neutral face, shoulders level, hands down.</p>
+        </Card>
+
+        <Card title="Mic">
+          <select className={field + ' mb-2'} value={settings.micId} onChange={e => update({ micId: e.target.value })} aria-label="Microphone">
+            <option value="">Default mic</option>
+            {mics.map(m => <option key={m.deviceId} value={m.deviceId}>{m.label || 'Mic ' + m.deviceId.slice(0, 6)}</option>)}
+          </select>
+          <div className="flex gap-2">
+            {st.mic === 'on'
+              ? <button className={btn} onClick={() => engine.stopMic()}>Stop mic</button>
+              : <button className={primary} onClick={() => void engine.startMic()}>Start mic</button>}
+          </div>
+          <p className="mt-2 text-xs text-muted" data-testid="mic-status">mic {st.mic}</p>
+          <MicMeter engine={engine} gate={settings.micGate} />
+          <Slider label="Mic gate (dB): talk above the line, silence below" value={settings.micGate} min={-80} max={-10} step={1} onChange={v => update({ micGate: v })} />
+          <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={settings.micMouth} onChange={e => update({ micMouth: e.target.checked })} /> Mic moves the mouth (keeps talking when your face is lost)</label>
         </Card>
 
         <Card title="Tuning">

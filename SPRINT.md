@@ -6,7 +6,7 @@ PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw (Dec 15, 2026). Estimates
 |---|---|---|---|---|
 | S0 Spike | Scaffold, AGENTS.md, v1 renderer as a module, OBS bridge proof, budget bench | 1 | Bridge holds 30 Hz; budgets pass on the streaming PC | **Built** — PC checks open (see below) |
 | S1 Tracking | R1 Holistic Landmarker, R2 rig state, R9 calibration/settings, self-hosted models | 2 | Mapping tests pass | **Built** — gate passed (56 tests); PC checks open |
-| S2 Puppet | R3 face-sheet base + drawn frames, shoulders/lean, hand poses · R4 drawn-mouth lip-sync · R8 fallbacks | 2 | Side-by-side check on 10 moves | |
+| S2 Puppet | R3 face-sheet base + drawn frames, shoulders/lean, hand poses · R4 drawn-mouth lip-sync · R8 fallbacks | 2 | Side-by-side check on 10 moves | **Built** — 10-move sheet in `docs/`; side-by-side with you open |
 | S3 Captions | R5 Moonshine v2 in a worker (starts with its budget test) · R7 Twitch CC · replace list | 1.5 | Caption lag about 1 s or less | |
 | S4 Stream-ready | R6 hardening, R10 hotkeys, OBS guide, README, Netlify, first real stream | 1.5 | Every DoD item checked | |
 
@@ -39,6 +39,19 @@ Fake webcam (face-sheet frames as the performer) → studio → `tools/fake-obs.
 - [x] Bench: **Head angle check** compares Holistic vs Face angles per axis.
 - [x] 56 unit tests (34 new). `e2e/s1-smoke.mjs`: 10/10 in headless Chrome.
 
+## Sprint 2 — what's done (Dec 15)
+- [x] Puppet body: lean sways the upper body (anchored at the frame edge, no gap); shoulder tilt shears the torso around the neck and the head rides along a little.
+- [x] Hands: the 4 drawn poses per hand, placed from the camera position, the viewer-left slot using Jafar's right hand. A raised hand gets its forearm stretched down to the frame edge so it never floats. All inside the one WebGL canvas, so OBS still has one transparent source.
+- [x] Lip-sync (R4): mouth shapes for A, I, U, E, O. Camera picks the shape from blendshapes (pucker/funnel/stretch); the mic opens the mouth (gate + fast-attack envelope) and guesses a vowel from 4 voice bands. Camera wins when the face is tracked; the mic takes over when it's lost.
+- [x] Fallbacks (R8): lost face = idle head + blinks + mic mouth; body and hands stay live if only the face drops; OBS page now only idles when the studio itself goes quiet or BRB is on.
+- [x] Studio **Mic** card: device picker, live meter with the gate line, gate slider, "Mic moves the mouth" toggle. One mic stream, shared with S3 captions.
+- [x] `docs/s2-ten-moves.jpg`: the PRD's 10 test moves rendered from rig states (`e2e/poses.html`, `e2e/s2-poses.mjs`).
+- [x] `e2e/s2-smoke.mjs` 7/7: no camera + fake mic → mouth opens to 0.76 and closes between sounds on the OBS page, vowels picked, toggle off closes it. S1 smoke still 10/10. 73 unit tests.
+
+## Sprint 2 — open, needs Nabil
+- [ ] Side-by-side recording on the 10 moves (R3 gate): OBS + webcam, compare against `docs/s2-ten-moves.jpg`.
+- [ ] 60-second read with your head turned away half the time (R4 gate). Set the mic gate so the bar is pink only while you talk.
+
 ## Sprint 1 — open, needs Nabil's streaming PC
 - [ ] `npm run dev` once online so the models download (look for two `[models] … downloaded` lines).
 - [ ] Bench → **Head angle check**: yaw, pitch and roll each r > 0.8 (none FLIPPED).
@@ -60,6 +73,8 @@ Fake webcam (face-sheet frames as the performer) → studio → `tools/fake-obs.
 - [ ] Change Log row added, and the Jafar VTuber Puppet Projects row points at the PRD
 
 ## Deviations
+- **Mouths are drawn in code, not swapped from the face sheet (S2).** The sheet's A/I/U/E/O frames are 292 px crops and blur at the 1254 px base's 2–3× scale. Five code-drawn shapes stay sharp; larger drawn frames can replace `VISEMES` later. Blink and expression frames stay unused for the same reason (expressions are P1 anyway).
+- **Vowel from the mic is a band-energy guess, not a model (S2).** The camera's read wins whenever the face is tracked.
 - **Holistic never ran in the sandbox (S1).** Google's model host is blocked here and public copies are Git LFS pointers, so S1 is verified by unit tests on synthetic landmarks plus the bench's angle check for the PC. Tuning thresholds on real hands may be needed in S2.
 - **Head angles come from 5 face landmarks, not a solved head pose (S1).** Cheaper and testable; the bench angle check is the safety net.
 - **Moonshine budget test moved from S0 to the start of S3.** The streaming v2 models have only third-party ONNX exports so far; picking the browser path is its own spike.

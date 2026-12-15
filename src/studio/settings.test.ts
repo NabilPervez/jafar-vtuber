@@ -25,6 +25,10 @@ describe('settings', () => {
     const cal = { ...DEFAULTS.calibration, tilt: -0.04, cx: 0.66, width: 0.42 };
     expect(sanitize(JSON.parse(exportSettings({ ...DEFAULTS, body: 1.4, calibration: cal })))).toEqual({ ...DEFAULTS, body: 1.4, calibration: cal });
   });
+  it('mic defaults and limits', () => {
+    const d = sanitize({}); expect([d.micId, d.micGate, d.micMouth]).toEqual(['', -45, true]);
+    expect(sanitize({ micGate: -200 }).micGate).toBe(-80); expect(sanitize({ micGate: 5 }).micGate).toBe(-5);
+  });
   it('never exports the OBS password', () => {
     expect(JSON.parse(exportSettings({ ...DEFAULTS, obsPassword: 'secret' })).obsPassword).toBe('');
   });

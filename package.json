@@ -1,7 +1,7 @@
 {
   "name": "jafar-vtuber",
   "private": true,
-  "version": "2.0.0-s1",
+  "version": "2.0.0-s2",
   "type": "module",
   "scripts": {
     "predev": "node tools/fetch-models.mjs",
