@@ -36,7 +36,7 @@ export class ObsTransport implements Transport {
   private subs = new Set<(m: Received) => void>();
   private statusSubs = new Set<(s: LinkStatus, d?: string) => void>();
   private status: LinkStatus = 'idle';
-  private closed = false; private retry = 0; private timer?: ReturnType<typeof setTimeout>;
+  private closed = false; private retry = 0; private lastWhy = ''; private timer?: ReturnType<typeof setTimeout>;
   private inFlight = 0;
 
   constructor(private url: string, private password?: string) {
@@ -47,7 +47,7 @@ export class ObsTransport implements Transport {
   private set(s: LinkStatus, d?: string) { this.status = s; this.statusSubs.forEach(f => f(s, d)); }
   private async connect() {
     clearTimeout(this.timer);
-    this.set(this.retry ? 'retrying' : 'connecting', this.url);
+    this.set(this.retry ? 'retrying' : 'connecting', this.retry ? this.lastWhy : this.url);
     try {
       await this.obs.connect(this.url, this.password || undefined, { eventSubscriptions: EventSubscription.General });
       this.retry = 0; this.set('connected', this.url);
@@ -57,7 +57,7 @@ export class ObsTransport implements Transport {
   }
   private scheduleRetry(why: string) {
     if (this.closed) return;
-    this.retry++;
+    this.retry++; this.lastWhy = why;
     const wait = Math.min(10_000, 500 * 2 ** Math.min(5, this.retry));
     this.set('retrying', `${why} — retry in ${Math.round(wait / 1000)} s`);
     clearTimeout(this.timer); this.timer = setTimeout(() => void this.connect(), wait);

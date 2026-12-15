@@ -100,6 +100,7 @@ export function App() {
           <Slider label="Blink threshold" value={settings.blink} min={0.2} max={0.8} step={0.02} onChange={v => update({ blink: v })} />
           <Slider label="Smoothing" value={settings.smoothing} min={0} max={1} step={0.05} onChange={v => update({ smoothing: v })} />
           <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={settings.mirror} onChange={e => update({ mirror: e.target.checked })} /> Mirror</label>
+          <label className="mt-1 flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={settings.preview} onChange={e => update({ preview: e.target.checked })} /> Preview (turn off while streaming to save GPU)</label>
           <div className="mt-3 flex flex-wrap gap-2">
             <button className={btn} onClick={download}>Export settings</button>
             <label className={btn + ' cursor-pointer'}>Import<input type="file" accept="application/json" className="hidden" onChange={e => void importFile(e.target.files?.[0])} /></label>
@@ -111,7 +112,7 @@ export function App() {
       <div className="space-y-4">
         <div className="relative h-[min(60vh,560px)] overflow-hidden rounded-2xl border border-navy-700 bg-[radial-gradient(circle_at_50%_30%,#1f2a5c,#070b1f)]">
           <canvas ref={preview} className="h-full w-full" aria-label="Puppet preview" />
-          <span className="absolute left-3 top-3 rounded-full bg-navy-950/80 px-2 py-1 text-xs text-muted">Preview · sending {st.sendRate}/s</span>
+          <span className="absolute left-3 top-3 rounded-full bg-navy-950/80 px-2 py-1 text-xs text-muted">{settings.preview ? 'Preview' : 'Preview off'} · sending {st.sendRate}/s</span>
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
@@ -122,7 +123,7 @@ export function App() {
               {(['output', 'captions'] as const).map(k => {
                 const r = engine.remote[k]; const a = age(r?.at);
                 return [<dt key={k + 't'} className="text-muted">{k === 'output' ? 'Puppet' : 'Captions'}</dt>,
-                  <dd key={k + 'd'}>{r && a !== null && a < 6 ? `${r.rate}/s · ${r.dropped} dropped · p95 ${r.p95} ms` : 'no report yet'}</dd>];
+                  <dd key={k + 'd'}>{r && a !== null && a < 6 ? `${r.rate}/s · ${r.dropped} dropped · p95 ${r.p95} ms${r.fps !== undefined ? ` · draws ${r.fps} fps` : ''}` : 'no report yet'}</dd>];
               })}
             </dl>
           </Card>

@@ -8,8 +8,9 @@ export interface PuppetRig {
   face: [number, number, number];        // face centre + radius (parallax weighting)
   headBottom: [number, number];          // head weight fades out between these y values
   eyes: { cx: number; cy: number; rx: number; ry: number }[]; // viewer-left, viewer-right
-  mouth: { cx: number; cy: number; rx: number };
+  mouth: { cx: number; cy: number; rx: number; ry0?: number; ryMax?: number }; // opening half-height = ry0 + jaw × ryMax (art px)
   chin: [number, number];                // jaw-drop centre
+  faceBox: [number, number, number, number]; // x, y, w, h repainted each frame (eyes + mouth live inside)
   colors: { lid: string; lash: string; mouthDark: string; teeth: string };
 }
 
@@ -17,8 +18,16 @@ export interface PuppetRig {
 export const V1_RIG: PuppetRig = {
   size: 627, pivot: [307, 315], face: [305, 200, 75], headBottom: [280, 335],
   eyes: [{ cx: 264, cy: 181, rx: 19, ry: 9 }, { cx: 337, cy: 177, rx: 19, ry: 8 }],
-  mouth: { cx: 307, cy: 246, rx: 19 }, chin: [307, 285],
+  mouth: { cx: 307, cy: 246, rx: 19 }, chin: [307, 285], faceBox: [200, 120, 220, 180],
   colors: { lid: '#8d5c43', lash: '#140c09', mouthDark: '#2a0d0a', teeth: '#e9dccb' },
+};
+
+/** v2 base art (art/jafar-v2.png, 1254×1254, Dec 2026). Measured with e2e/measure.html + tools/rig_from_landmarks.py. */
+export const V2_RIG: PuppetRig = {
+  size: 1254, pivot: [628, 747], face: [625, 427, 166], headBottom: [626, 778],
+  eyes: [{ cx: 539, cy: 369, rx: 45, ry: 18 }, { cx: 710, cy: 368, rx: 45, ry: 18 }],
+  mouth: { cx: 625, cy: 551, rx: 58, ry0: 3, ryMax: 24 }, chin: [628, 626], faceBox: [363, 155, 521, 599],
+  colors: { lid: '#ae775a', lash: '#140c09', mouthDark: '#2a0d0a', teeth: '#e9dccb' },
 };
 
 const VS = `attribute vec2 aPos; attribute vec2 aUV; uniform vec2 uView; uniform vec3 uXform; varying vec2 vUV;
@@ -30,6 +39,7 @@ const GRID = 48;
 export class Puppet2D {
   private gl: WebGLRenderingContext;
   private paint = document.createElement('canvas');
+  private k: number;
   private pctx: CanvasRenderingContext2D;
   private base: number[] = []; private warped: Float32Array; private nIdx: number;
   private posBuf: WebGLBuffer; private aPos: number; private uView: WebGLUniformLocation; private uXform: WebGLUniformLocation; private tex: WebGLTexture;
@@ -38,7 +48,8 @@ export class Puppet2D {
     const gl = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: true, preserveDrawingBuffer: true });
     if (!gl) throw new Error('WebGL is not available in this browser');
     this.gl = gl;
-    this.paint.width = this.paint.height = rig.size;
+    this.paint.width = rig.faceBox[2]; this.paint.height = rig.faceBox[3];
+    this.k = rig.size / 627; // motion constants were tuned on the 627 px v1 art
     this.pctx = this.paint.getContext('2d')!;
     const sh = (type: number, src: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s); return s; };
     const prog = gl.createProgram()!;
@@ -56,6 +67,7 @@ export class Puppet2D {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER].forEach(p => gl.texParameteri(gl.TEXTURE_2D, p, gl.LINEAR));
     [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T].forEach(p => gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, art); // whole image once; only faceBox is repainted per frame
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     this.uView = gl.getUniformLocation(prog, 'uView')!; this.uXform = gl.getUniformLocation(prog, 'uXform')!;
   }
@@ -67,46 +79,47 @@ export class Puppet2D {
 
   private warp(p: RigState, t: number) {
     const R = this.rig, [px, py] = R.pivot, [fx, fy, fr] = R.face, [hb0, hb1] = R.headBottom, [cx, cy] = R.chin;
-    const cosR = Math.cos(p.roll), sinR = Math.sin(p.roll);
-    const breath = Math.sin(t * 1.6) * 1.6;
+    const k = this.k, cosR = Math.cos(p.roll), sinR = Math.sin(p.roll);
+    const breath = Math.sin(t * 1.6) * 1.6 * k;
     const b = this.base;
     for (let v = 0; v < b.length; v += 2) {
       let x = b[v], y = b[v + 1];
       const wH = 1 - smoothstep(hb0, hb1, y);
       const dF = Math.hypot(x - fx, y - fy) / fr, face = Math.exp(-dF * dF);
-      x += wH * p.yaw * (14 + 22 * face);          // parallax: features slide further than the outline
-      y += wH * p.pitch * (10 + 16 * face);
+      x += wH * p.yaw * (14 + 22 * face) * k;      // parallax: features slide further than the outline
+      y += wH * p.pitch * (10 + 16 * face) * k;
       if (wH > 0) { const rx = x - px, ry = y - py; x += (px + rx * cosR - ry * sinR - x) * wH; y += (py + rx * sinR + ry * cosR - y) * wH; }
-      const jw = Math.exp(-(((x - cx) / 55) ** 2) - (((y - cy) / 32) ** 2)) * smoothstep(R.mouth.cy - 4, R.mouth.cy + 12, b[v + 1]);
-      y += p.jaw * 12 * jw;
-      x += p.yaw * 4 * (1 - wH);
-      y -= breath * smoothstep(250, R.size, b[v + 1]) * (1 - wH) + breath * 0.6 * wH;
+      const jw = Math.exp(-(((x - cx) / (55 * k)) ** 2) - (((y - cy) / (32 * k)) ** 2)) * smoothstep(R.mouth.cy - 4 * k, R.mouth.cy + 12 * k, b[v + 1]);
+      y += p.jaw * 12 * k * jw;
+      x += p.yaw * 4 * k * (1 - wH);
+      y -= breath * smoothstep(R.size * 0.4, R.size, b[v + 1]) * (1 - wH) + breath * 0.6 * wH;
       this.warped[v] = x; this.warped[v + 1] = y;
     }
   }
 
   private paintFace(p: RigState) {
-    const c = this.pctx, R = this.rig, art = this.art;
-    c.clearRect(0, 0, R.size, R.size);
-    c.drawImage(art, 0, 0, R.size, R.size);
+    const c = this.pctx, R = this.rig, art = this.art, k = this.k, [bx, by, bw, bh] = R.faceBox;
+    c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, bw, bh);
+    c.setTransform(1, 0, 0, 1, -bx, -by); // draw in art coordinates
+    c.drawImage(art, bx, by, bw, bh, bx, by, bw, bh);
     R.eyes.forEach((e, i) => {
       const closed = i === 0 ? p.blinkL : p.blinkR;
       c.save(); c.beginPath(); c.ellipse(e.cx, e.cy, e.rx, e.ry, 0, 0, Math.PI * 2); c.clip();
-      const gx = p.gazeX * 3.5, gy = p.gazeY * 2;
+      const gx = p.gazeX * 3.5 * k, gy = p.gazeY * 2 * k;
       if (Math.abs(gx) + Math.abs(gy) > 0.05) c.drawImage(art, e.cx - e.rx, e.cy - e.ry, e.rx * 2, e.ry * 2, e.cx - e.rx + gx, e.cy - e.ry + gy, e.rx * 2, e.ry * 2);
       const top = e.cy - e.ry - 1, lidY = top + e.ry * 2 * 0.85 * closed;
       if (closed > 0.02) { c.fillStyle = R.colors.lid; c.fillRect(e.cx - e.rx - 2, top, e.rx * 2 + 4, lidY - top); }
       c.restore();
       if (closed > 0.35) {
-        c.strokeStyle = R.colors.lash; c.lineWidth = 2.4; c.lineCap = 'round'; c.globalAlpha = Math.min(1, (closed - 0.35) * 3);
-        c.beginPath(); c.moveTo(e.cx - e.rx * 0.95, lidY - 2); c.quadraticCurveTo(e.cx, lidY + 3, e.cx + e.rx * 0.95, lidY - 2); c.stroke(); c.globalAlpha = 1;
+        c.strokeStyle = R.colors.lash; c.lineWidth = 2.4 * k; c.lineCap = 'round'; c.globalAlpha = Math.min(1, (closed - 0.35) * 3);
+        c.beginPath(); c.moveTo(e.cx - e.rx * 0.95, lidY - 2 * k); c.quadraticCurveTo(e.cx, lidY + 3 * k, e.cx + e.rx * 0.95, lidY - 2 * k); c.stroke(); c.globalAlpha = 1;
       }
     });
     if (p.jaw > 0.03) {
-      const m = R.mouth, ry = 1.5 + p.jaw * 7, rx = m.rx * (0.9 + p.smile * 0.25);
+      const m = R.mouth, ry = m.ry0 !== undefined ? m.ry0 + p.jaw * (m.ryMax ?? 7) : (1.5 + p.jaw * 7) * k, rx = m.rx * (0.9 + p.smile * 0.25);
       c.save(); c.fillStyle = R.colors.mouthDark;
       c.beginPath(); c.ellipse(m.cx, m.cy + ry * 0.55, rx, ry, 0, 0, Math.PI * 2); c.fill(); c.clip();
-      c.fillStyle = R.colors.teeth; c.fillRect(m.cx - rx, m.cy - ry * 0.45, rx * 2, Math.max(1.5, ry * 0.45));
+      c.fillStyle = R.colors.teeth; c.fillRect(m.cx - rx, m.cy - ry * 0.45, rx * 2, Math.max(1.5 * k, ry * 0.45));
       c.restore();
     }
   }
@@ -115,7 +128,7 @@ export class Puppet2D {
     const gl = this.gl, R = this.rig;
     this.paintFace(p);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.paint);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, R.faceBox[0], R.faceBox[1], gl.RGBA, gl.UNSIGNED_BYTE, this.paint);
     this.warp(p, tSec);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf); gl.bufferData(gl.ARRAY_BUFFER, this.warped, gl.DYNAMIC_DRAW);
     gl.vertexAttribPointer(this.aPos, 2, gl.FLOAT, false, 0, 0);

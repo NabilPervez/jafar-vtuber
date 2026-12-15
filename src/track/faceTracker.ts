@@ -12,12 +12,16 @@ export interface FaceFrame { bs: Blendshapes; angles: { yaw: number; pitch: numb
 /** S0: Face Landmarker, same as v1, so the full pipeline runs end to end. S1 swaps in Holistic Landmarker (face + pose + hands). */
 export class FaceTracker {
   private lm?: FaceLandmarker; private lastVideoTime = -1;
+  delegate: 'GPU' | 'CPU' = 'GPU';
   async init() {
     const files = await FilesetResolver.forVisionTasks(WASM_URL);
-    this.lm = await FaceLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'GPU' },
+    const make = (delegate: 'GPU' | 'CPU') => FaceLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: FACE_MODEL, delegate },
       runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true,
     });
+    // GPU is much faster on a real graphics card. On software GL (SwiftShader, no GPU) the CPU path wins, and GPU init can fail outright.
+    const first = softwareGL() ? 'CPU' : 'GPU';
+    try { this.lm = await make(first); this.delegate = first; } catch { this.lm = await make('CPU'); this.delegate = 'CPU'; }
   }
   get ready() { return !!this.lm; }
   /** Returns null when there's no new video frame or no face. */
@@ -30,6 +34,16 @@ export class FaceTracker {
     for (const c of r.faceBlendshapes[0].categories) bs[c.categoryName] = c.score;
     return { bs, angles: anglesFromMatrix(r.facialTransformationMatrixes[0].data) };
   }
+}
+
+/** True when WebGL is software-rendered (no usable GPU). */
+export function softwareGL(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    const r = ext ? String(gl!.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+    return /swiftshader|llvmpipe|software/i.test(r);
+  } catch { return false; }
 }
 
 export async function createHolistic() {

@@ -17,6 +17,8 @@ PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw · Sprint plan + DoD: `SP
 - MediaPipe wasm comes from jsdelivr at the npm package version; models from Google storage (S1 self-hosts them).
 - Push to GitHub at the end of each sprint. Log meaningful work in the Notion Change Log.
 
-## Test hooks
+## Test hooks and E2E
+- `e2e/record.mjs` + `e2e/harness.html` + `tools/fake-obs.mjs` + `e2e/make_actor.py`: full sandbox run and recording (see README). Serve OBS pages from 127.0.0.1 and the harness from localhost so they run in separate processes, like OBS.
+- Studio: `window.__engine.debugSnapshot()` returns raw blendshapes/angles and the rig being sent.
 - Output page: `window.__shown()` returns the drawn rig state. `&debug` shows link rate, drops and latency.
 - E2E: open studio with `transport: 'local'`, output + captions with `?bridge=local` in the same browser context.

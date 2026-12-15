@@ -1,12 +1,12 @@
 /** Studio settings (PRD R9): saved locally, exportable as JSON. localStorage can throw or come back empty, so every access is guarded. */
 export interface Settings {
   obsUrl: string; obsPassword: string; transport: 'obs' | 'local';
-  cameraId: string; head: number; mouth: number; blink: number; smoothing: number; mirror: boolean;
+  cameraId: string; head: number; mouth: number; blink: number; smoothing: number; mirror: boolean; preview: boolean;
   calibration: { yaw: number; pitch: number; roll: number; jaw: number };
 }
 export const DEFAULTS: Settings = {
   obsUrl: 'ws://127.0.0.1:4455', obsPassword: '', transport: 'obs',
-  cameraId: '', head: 1, mouth: 1.6, blink: 0.45, smoothing: 0.5, mirror: true,
+  cameraId: '', head: 1, mouth: 1.6, blink: 0.45, smoothing: 0.5, mirror: true, preview: true,
   calibration: { yaw: 0, pitch: 0, roll: 0, jaw: 0 },
 };
 const KEY = 'jafar-live-settings';
@@ -23,6 +23,7 @@ export function sanitize(raw: unknown): Settings {
     head: num(r.head, DEFAULTS.head, 0, 2), mouth: num(r.mouth, DEFAULTS.mouth, 0.5, 3),
     blink: num(r.blink, DEFAULTS.blink, 0.2, 0.8), smoothing: num(r.smoothing, DEFAULTS.smoothing, 0, 1),
     mirror: typeof r.mirror === 'boolean' ? r.mirror : DEFAULTS.mirror,
+    preview: typeof r.preview === 'boolean' ? r.preview : DEFAULTS.preview,
     calibration: { yaw: num(c.yaw, 0, -2, 2), pitch: num(c.pitch, 0, -2, 2), roll: num(c.roll, 0, -2, 2), jaw: num(c.jaw, 0, 0, 1) },
   };
 }

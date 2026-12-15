@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Jafar Live · test harness</title>
+<style>
+  :root { --navy:#070b1f; --panel:#0c1230; --line:#1f2a5c; --ink:#eef0ff; --muted:#9aa3cc; --mag:#ff3ea5; --flare:#3fb6ff; }
+  * { box-sizing:border-box } html,body { margin:0; background:var(--navy); color:var(--ink); font:14px/1.35 Inter,system-ui,sans-serif; overflow:hidden }
+  header { height:58px; padding:10px 20px; display:flex; align-items:baseline; gap:14px; border-bottom:1px solid var(--line) }
+  header h1 { margin:0; font:700 22px "Space Grotesk",system-ui,sans-serif } header h1 b { color:var(--mag) }
+  header span { color:var(--muted); font-size:13px } #clock { margin-left:auto; font:600 15px ui-monospace,monospace; color:var(--flare) }
+  main { display:grid; grid-template-columns:560px 1fr; gap:16px; padding:14px 20px }
+  .label { font:600 11px "Space Grotesk",system-ui,sans-serif; letter-spacing:.08em; text-transform:uppercase; color:var(--flare); margin:0 0 6px }
+  .box { border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--panel); position:relative }
+  #cam { width:540px; height:405px; object-fit:cover; transform:scaleX(-1); display:block }
+  #studioBox { width:540px; height:300px } #studio { width:1280px; height:712px; border:0; transform:scale(.4219); transform-origin:0 0 }
+  #scene { width:990px; height:557px; background:linear-gradient(135deg,#1a1440,#0b2a4a 55%,#3a1240); }
+  #scene::before { content:'game capture'; position:absolute; inset:0; display:grid; place-items:center start; padding-left:150px; font:700 44px 'Space Grotesk',system-ui; color:#ffffff14; letter-spacing:.2em; text-transform:uppercase;
+    background-image:linear-gradient(#ffffff08 1px,transparent 1px),linear-gradient(90deg,#ffffff08 1px,transparent 1px); background-size:40px 40px }
+  #puppet { position:absolute; right:0; bottom:0; width:540px; height:540px; border:0; transform:scale(.94); transform-origin:100% 100% }
+  #caps { position:absolute; left:0; bottom:0; width:560px; height:170px; border:0; z-index:3 }
+  .tag { position:absolute; left:10px; top:10px; background:#000a; color:#fff; font:12px ui-monospace,monospace; padding:4px 8px; border-radius:6px; z-index:2 }
+  #obs { margin-top:12px; display:grid; grid-template-columns:repeat(4,1fr); gap:10px }
+  .stat { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--panel) }
+  .stat b { display:block; font:700 22px "Space Grotesk",system-ui,sans-serif } .stat small { color:var(--muted) }
+  #cc { grid-column:span 4 } #cc b { font-size:16px; font-weight:600 }
+</style></head>
+<body>
+<header><h1>Jafar <b>Live</b> · Sprint 0 test run</h1>
+<span>Sandbox: fake webcam (face-sheet frames as the performer) · stand-in OBS websocket, real protocol · no GPU, 2 CPU cores · Mouth 3, Head 2, studio preview off</span><div id="clock"></div></header>
+<main>
+  <section>
+    <p class="label">Webcam (what the studio sees)</p>
+    <div class="box"><video id="cam" muted playsinline></video></div>
+    <p class="label" style="margin-top:12px">Studio in Chrome</p>
+    <div class="box" id="studioBox"><iframe id="studio" src="/" allow="camera"></iframe></div>
+  </section>
+  <section>
+    <p class="label">OBS scene: two Browser Sources over a background</p>
+    <div class="box" id="scene"><span class="tag">puppet draws <span id="fps">–</span></span>
+      <iframe id="caps" src=""></iframe><iframe id="puppet" src=""></iframe></div>
+    <div id="obs">
+      <div class="stat"><b id="ev">0</b><small>rig/caption events relayed by OBS websocket</small></div>
+      <div class="stat"><b id="rate">0/s</b><small>rig updates reaching the puppet</small></div>
+      <div class="stat"><b id="lat">–</b><small>latency p95 (Chrome → OBS page)</small></div>
+      <div class="stat"><b id="drop">0</b><small>rig updates skipped (never queued)</small></div>
+      <div class="stat" id="cc"><small>Twitch closed captions sent to OBS (SendStreamCaption)</small><b id="cctext">–</b></div>
+    </div>
+  </section>
+</main>
+<script type="module">
+const obs = 'ws://127.0.0.1:4455', pw = 'jafar-test', q = `obs=${encodeURIComponent(obs)}&pw=${pw}`;
+// OBS pages on a different site (127.0.0.1 vs localhost) so Chrome runs them in their own process, like OBS Browser Sources.
+const OBS_ORIGIN = `http://127.0.0.1:${location.port}`;
+document.getElementById('puppet').src = `${OBS_ORIGIN}/output.html?${q}`;
+document.getElementById('caps').src = `${OBS_ORIGIN}/captions.html?${q}&size=24`;
+const t0 = performance.now();
+setInterval(() => { document.getElementById('clock').textContent = `t = ${((performance.now() - t0) / 1000).toFixed(1)} s`; }, 100);
+// mirror the studio's camera stream (same origin) so the webcam pane shows exactly what's tracked
+setInterval(() => {
+  const v = document.getElementById('studio').contentDocument?.querySelector('video');
+  const cam = document.getElementById('cam');
+  if (v?.srcObject && cam.srcObject !== v.srcObject) { cam.srcObject = v.srcObject; cam.play(); }
+  // puppet stats come back over the bridge (stat messages) and land in the studio engine
+  const r = document.getElementById('studio').contentWindow?.__engine?.remote?.output;
+  if (r && Date.now() - r.at < 4000) { rate.textContent = `${r.rate}/s`; drop.textContent = r.dropped; lat.textContent = `${r.p95} ms`; fps.textContent = `${r.fps ?? '–'} fps`; window.__drawFps = r.fps; }
+}, 250);
+setInterval(async () => {
+  try { const s = await (await fetch('http://127.0.0.1:4455/state')).json(); ev.textContent = s.customEvents.toLocaleString(); cctext.textContent = s.lastCaption || '–'; } catch {}
+}, 300);
+</script>
+</body></html>

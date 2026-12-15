@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>measure rig</title>
+<script type="module">
+// Dev tool: find eye/mouth/face positions in a piece of art with Face Landmarker (IMAGE mode). ?art=/art/jafar-v2.png
+import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+import { WASM_URL, FACE_MODEL } from '/src/track/faceTracker.ts';
+const src = new URLSearchParams(location.search).get('art') || '/art/jafar-v2.png';
+const img = new Image(); img.src = src; await img.decode();
+const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+const x = c.getContext('2d'); x.fillStyle = '#d2d2d2'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0);
+const files = await FilesetResolver.forVisionTasks(WASM_URL);
+let lm; try { lm = await FaceLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'GPU' }, runningMode: 'IMAGE', numFaces: 1 }); }
+catch { lm = await FaceLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'CPU' }, runningMode: 'IMAGE', numFaces: 1 }); }
+const r = lm.detect(c);
+window.__result = { w: img.width, h: img.height, landmarks: r.faceLandmarks?.[0]?.map(p => [p.x * img.width, p.y * img.height]) ?? null };
+</script>

@@ -7,7 +7,7 @@ export type BridgeMsg =
   | { k: 'cap'; n: number; ts: number; text: string; final: boolean }
   | { k: 'cmd'; n: number; ts: number; c: Command }
   | { k: 'ping'; n: number; ts: number }
-  | { k: 'stat'; n: number; ts: number; from: 'output' | 'captions'; rate: number; dropped: number; p50: number; p95: number };
+  | { k: 'stat'; n: number; ts: number; from: 'output' | 'captions'; rate: number; dropped: number; p50: number; p95: number; fps?: number };
 export type Envelope = BridgeMsg & { app: 'jafar' };
 
 const COMMANDS: ReadonlySet<string> = new Set(['brb', 'live', 'hideCaptions', 'showCaptions']);
@@ -23,8 +23,8 @@ export function cmdMsg(c: Command, n: number, ts = Date.now()): Envelope {
   return { app: 'jafar', k: 'cmd', n, ts, c };
 }
 
-export function statMsg(from: 'output' | 'captions', st: LinkStats, n: number, ts = Date.now()): Envelope {
-  return { app: 'jafar', k: 'stat', n, ts, from, rate: st.rate, dropped: st.dropped, p50: st.latencyP50, p95: st.latencyP95 };
+export function statMsg(from: 'output' | 'captions', st: LinkStats, n: number, ts = Date.now(), fps?: number): Envelope {
+  return { app: 'jafar', k: 'stat', n, ts, from, rate: st.rate, dropped: st.dropped, p50: st.latencyP50, p95: st.latencyP95, ...(fps !== undefined && { fps }) };
 }
 
 /** Validate anything that arrives (other clients share the obs-websocket channel). Returns null for foreign or malformed data. */
@@ -48,7 +48,7 @@ export function parseEnvelope(d: unknown): (Envelope & { rig?: RigState }) | nul
     case 'stat': {
       const nums = ['rate', 'dropped', 'p50', 'p95'].every(f => typeof m[f] === 'number');
       return nums && (m.from === 'output' || m.from === 'captions')
-        ? { app: 'jafar', k: 'stat', n: m.n, ts: m.ts, from: m.from, rate: m.rate as number, dropped: m.dropped as number, p50: m.p50 as number, p95: m.p95 as number } : null;
+        ? { app: 'jafar', k: 'stat', n: m.n, ts: m.ts, from: m.from, rate: m.rate as number, dropped: m.dropped as number, p50: m.p50 as number, p95: m.p95 as number, ...(typeof m.fps === 'number' && { fps: m.fps }) } : null;
     }
     default:
       return null;

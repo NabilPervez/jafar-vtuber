@@ -20,6 +20,13 @@ PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw (Dec 15, 2026). Estimates
 - [x] Art sliced: 10 aligned face frames, 8 hand poses.
 - [x] 22 unit tests; headless E2E over the local bridge: ~27 rig msgs/s, 0 dropped, p95 19 ms; captions and BRB/hide commands work.
 
+## Sandbox test run (Dec 15) — `e2e/record.mjs`
+Fake webcam (face-sheet frames as the performer) → studio → `tools/fake-obs.mjs` (obs-websocket v5 protocol, password auth) → puppet + captions pages in their own process. No GPU, 2 CPU cores.
+- Works end to end: auth, 432 rig/caption events relayed, 3/3 Twitch CC lines, partial → final captions, BRB freeze, wrong password retries with the reason shown.
+- Sandbox numbers (not a prediction for the streaming PC): tracking 11–17 fps on CPU, puppet draws 21–30 fps, ~9 rig updates/s reach OBS, p95 ~100 ms, some updates skipped by design.
+- Found and fixed: mouth opening invisible on the 1254 px art (now per-art `ryMax`); same-thread iframes starved the puppet (harness now mirrors OBS's separate process); tracker now uses CPU on software GL; studio preview can be turned off (doubles tracking fps here).
+- Test actor limit: drawn mouths only score 0.14–0.25 jawOpen, so the run used Mouth 3, Head 2.
+
 ## Sprint 0 — open, needs Nabil's streaming PC
 - [ ] OBS: enable WebSocket server, add the two Browser Sources from the studio's URLs, run demo motion for 2 minutes. Pass = Puppet ~30/s, 0 dropped.
 - [ ] Bench with SF6 + OBS running: Face and Holistic each 30+ fps, p95 < 25 ms. Note camera and GPU.
@@ -38,4 +45,4 @@ PRD: https://claude.ai/artifact/DpttFgdyTVFWivaRxpLntw (Dec 15, 2026). Estimates
 - **Moonshine budget test moved from S0 to the start of S3.** The streaming v2 models have only third-party ONNX exports so far; picking the browser path is its own spike.
 - **Studio still tracks with Face Landmarker in S0** (same as v1) so the full chain runs now; Holistic is in the bench and becomes the tracker in S1.
 - **Same repo, not a new one:** Live is v2 of jafar-vtuber.
-- **Puppet still uses the v1 art.** Face-sheet frames are 292×485 each, small for a 1080 px OBS source; S2 needs a larger neutral base (see README "Art").
+- **New base art landed early (from S2):** `art/jafar-v2.png` (1254 px) is the default, rig measured automatically (`e2e/measure.html` + `tools/rig_from_landmarks.py`). Eyelids and mouth are still painted in code; drawn frames matching this base are S2. `?art=v1` keeps the October art.
